@@ -7,7 +7,7 @@ const button = (action, label, style = 2) => ({ type: 2, custom_id: 'safe:' + ac
 const row = (...components) => ({ type: 1, components });
 function panel(community) {
   const components = [
-    { type: 10, content: '## 🫂 A space for you\nYou don’t need to explain what happened. Choose what feels right today.\n\n**Private space** — Marvin invites you into a private thread. Administrators and people with Manage Threads can also see it. Archiving doesn’t delete it.\n\nFor an open request, everyone in the Listener channel can see your support choice and optional warning labels, but not your name. A specific invitation goes by DM. Moderator-only details stay in the staff queue.' },
+    { type: 10, content: '## 🫂 A space for you\nYou don’t need to explain what happened. Choose what feels right today.\n\n**Private space** — Marvin invites you into a private thread. Administrators and people with Manage Threads can also see it. Archiving doesn’t delete it.\n\nThe Listener desk sees your support choice and optional warning labels for open requests. Your name stays off the notice unless you choose to show it. A specific invitation goes by DM. Moderator-only details stay in the staff queue.' },
     { type: 14, divider: true, spacing: 1 },
     row(button('request', '🔒 Request a private space', 1)),
   ];
@@ -16,15 +16,21 @@ function panel(community) {
     components: [{ type: 17, accent_color: 0x9574bd, components }] };
 }
 const support = ['Just listening', 'Advice welcome', 'Comfort or reassurance', 'Unsure'];
-const preferences = ['Any available Listener', 'A specific Listener', 'Moderation team only'];
+const namedRequest = 'Any available Listener — show my name to everyone in the Listener desk';
+const preferences = ['Any available Listener', 'A specific Listener', 'Moderation team only', namedRequest];
+const requestStyles = new Map([
+  ['Just listening', ['🎧', 0x568bd4]], ['Advice welcome', ['💡', 0xe4a34d]],
+  ['Comfort or reassurance', ['💜', 0x9873cd]], ['Unsure', ['🌱', 0x469a89]],
+  ['Additional support', ['🫂', 0xd67999]],
+]);
 const select = (custom_id, labels) => ({ type: 3, custom_id, options: labels.map(label => ({ label, value: label })) });
 const field = (label, component) => ({ type: 18, label, component });
 const form = {
   custom_id: 'safe:submit', title: 'Request a private space',
   components: [
     field('What kind of support would you like?', select('support', support)),
-    field('Who would you like to invite?', select('preference', preferences)),
-    field('Only for a specific Listener', { type: 5, custom_id: 'target', required: false, min_values: 0, max_values: 1 }),
+    field('Who would you like to invite?', { ...select('preference', preferences),
+      options: preferences.map(value => ({ value, label: value === preferences[0] ? 'Any available Listener — hide my name on the desk' : value })) }),
     field('Optional warnings — labels only, no details', { type: 3, custom_id: 'warnings', required: false, min_values: 0, max_values: 5,
       options: ['Grief', 'Family', 'Relationships', 'Violence', 'Abuse', 'Mental health', 'Self-harm', 'Substance use', 'Discrimination', 'Other'].map(label => ({ label, value: label })) }),
   ],
@@ -53,15 +59,16 @@ export async function validate(g, c) {
     [parent, notices, board].every(ch => ch?.guildId === g.id && ch.type === ChannelType.GuildText),
     'Choose three distinct regular text channels in this server.');
   const roles = await g.roles.fetch();
-  const ids = [c.access, c.listener, c.moderator];
-  check(new Set(ids).size === 3 && ids.every(id => id !== g.id && roles.has(id)), 'Choose three distinct non-everyone roles.');
+  const mods = c.moderator.split(',');
+  const ids = [c.access, c.listener, ...mods];
+  check(new Set(ids).size === ids.length && ids.every(id => id !== g.id && roles.has(id)), 'Choose distinct roles. You cannot use @everyone.');
   const me = await g.members.fetchMe({ force: true });
   check(can(parent, me, ...speak, P.CreatePrivateThreads, P.ManageThreads, P.SendMessages) &&
     [notices, board].every(ch => can(ch, me, ...read, P.SendMessages)),
     'Marvin needs View Channel, Read Message History and Send Messages in all three channels, plus Create Private Threads, Manage Threads and Send Messages in Threads on the parent.');
   check(can(board, roles.get(c.access), ...read) && ids.every(id => can(parent, roles.get(id), ...speak)),
     'Give access members panel access and all three roles View Channel, Read Message History and Send Messages in Threads on the parent.');
-  check(can(notices, roles.get(c.listener), ...read) && can(notices, roles.get(c.moderator), ...read),
+  check(ids.slice(1).every(id => can(notices, roles.get(id), ...read)),
     'Give Listeners and moderators access to the notices channel.');
   // Audit only category roles. Each child channel can have different visibility.
   for (const channel of [notices, parent]) {
@@ -74,10 +81,10 @@ export async function validate(g, c) {
       if (!can(channel, role, P.ViewChannel)) continue;
       const label = role.id === g.id ? '@everyone' : '<@&' + role.id + '>';
       if (channel === notices) {
-        check(role.id === c.listener || role.id === c.moderator,
+        check(role.id === c.listener || mods.includes(role.id),
           label + ' can view <#' + channel.id + '>. Only Listeners and moderators should see notices.');
       } else {
-        check(role.id === c.moderator || !can(channel, role, P.ManageThreads),
+        check(mods.includes(role.id) || !can(channel, role, P.ManageThreads),
           label + ' can view <#' + channel.id + '> and manage its private threads.');
       }
     }
@@ -89,13 +96,25 @@ export class SafeSpace {
   constructor(client, db) {
     this.db = db;
     this.busy = new Set();
+    this.pickers = new Map();
   }
 
   async restoreDesks(client) {
     for (const c of this.db.prepare('SELECT * FROM safe_config').all()) {
       const guild = client.guilds.cache.get(c.guild);
       if (guild) await this.pinDesk(guild, c).catch(() => console.warn('Check Listener desk pin permissions for guild', c.guild));
+      if (guild) await this.refreshPanel(guild, c).catch(() => console.warn('Could not refresh Safe Space panel for guild', c.guild));
     }
+  }
+
+  async refreshPanel(guild, c) {
+    const board = await guild.channels.fetch(c.panel);
+    const msg = await board.messages.fetch(c.message);
+    const parts = msg.components[0]?.toJSON().components;
+    if (!parts?.[0]?.content?.includes('but not your name')) return;
+    const community = parts.flatMap(part => part.components ?? [])
+      .find(item => item.custom_id?.startsWith('safe:community:'))?.custom_id.split(':')[2];
+    await msg.edit(panel(community));
   }
 
   async pinDesk(guild, c) {
@@ -146,10 +165,19 @@ export class SafeSpace {
         const reply = content => i.editReply({ content, allowedMentions: quiet });
         if (i.commandName === 'safe-space-admin') {
           check(actor.permissions.has(P.Administrator), 'Only administrators can configure Safe Space.');
+          if (i.options.getSubcommand() === 'moderators') {
+            check(config, 'Run Safe Space setup first.');
+            const roles = [1,2,3,4].map(n => i.options.getRole('role' + n)?.id).filter(Boolean);
+            const moderator = roles.join(',');
+            await validate(i.guild, { ...config, moderator });
+            this.db.prepare('UPDATE safe_config SET moderator=? WHERE guild=?').run(moderator, guild);
+            return await reply('Safe Space moderator roles: ' + roles.map(id => '<@&' + id + '>').join(', '));
+          }
           check(!this.db.prepare('SELECT 1 FROM safe_requests WHERE guild=? AND closed IS NULL').get(guild),
             'Close active spaces before changing configuration.');
           const c = { guild };
           for (const key of ['access', 'listener', 'moderator']) c[key] = i.options.getRole(key, true).id;
+          c.moderator = [c.moderator, ...[2,3,4].map(n => i.options.getRole('moderator' + n)?.id)].filter(Boolean).join(',');
           for (const key of ['parent', 'notices', 'panel']) c[key] = i.options.getChannel(key, true).id;
           const { board } = await validate(i.guild, c);
           const community = i.options.getChannel('community');
@@ -173,7 +201,7 @@ export class SafeSpace {
           return await reply('Safe Space and Listener settings pinned. Moderators: check /safe-space queue for private requests.');
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
-        const mod = has(actor, config.moderator);
+        const mod = config.moderator.split(',').some(role => has(actor, role));
         if (action === 'desk' || (i.commandName === 'safe-space' && i.options.getSubcommand() === 'availability')) {
           check(has(actor, config.listener), 'The Listener role is required.');
           if (action === 'desk') {
@@ -186,10 +214,10 @@ export class SafeSpace {
           this.db.prepare(on ? 'INSERT OR IGNORE INTO safe_available VALUES (?,?)' : 'DELETE FROM safe_available WHERE guild=? AND user=?').run(guild, user);
           return await reply(on ? 'Available for new requests.' : 'Unavailable. Existing spaces are unchanged.');
         }
-        if (action === 'submit') {
-          check(config && i.channelId === config.panel && i.message?.id === config.message, 'This panel is outdated. Use the latest pinned Safe Space panel.');
+        if (['submit','pick','page'].includes(action)) {
+          check(i.channelId === config.panel && (action !== 'submit' || i.message?.id === config.message), 'This panel is outdated. Use the latest pinned Safe Space panel.');
           check(has(actor, config.access), 'You need the Safe Space access role. Ask staff how to opt in.');
-          return await this.create(i, config, actor);
+          return await this.create(i, config, actor, action, id, version);
         }
         if (i.commandName === 'safe-space' && i.options.getSubcommand() === 'accept') {
           action = 'join';
@@ -265,7 +293,9 @@ export class SafeSpace {
             throw error;
           }
           this.update(j, "status='open', preference=NULL, support=NULL, warning=NULL, notice=NULL");
-          if (i.message) await i.message.edit({ content: 'Request ' + j.id + ' • Accepted', components: [] }).catch(() => {});
+          if (i.message) await i.message.edit({ content: null, embeds: [{ color: 0x469a89, title: '✓ Invitation accepted',
+            description: '**Listeners at acceptance:** ' + (people.length + 1), footer: { text: 'Request ' + j.id } }],
+            allowedMentions: quiet, components: [] }).catch(() => {});
           return await reply(thread.url);
         }
         const pending = j.preference === 'mods' ? 'Your moderator request is pending. No Listener has been invited.'
@@ -329,30 +359,70 @@ export class SafeSpace {
       this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(c.guild, person.id);
   }
 
-  async notify(notices, j) {
+  async notify(notices, j, showName = false) {
+    const [icon, color] = requestStyles.get(j.support) ?? ['🫂', 0x9574bd];
+    const count = JSON.parse(j.participants).length;
     const message = await notices.send({
-      content: ['Support request ' + j.id, j.support, j.warning && 'Warnings: ' + j.warning].filter(Boolean).join('\n'),
+      embeds: [{ color, title: icon + '  ' + j.support,
+        description: [
+          '**Requested by:** ' + (showName ? '<@' + j.requester + '>' : 'Name hidden'),
+          '**Listeners already here:** ' + count,
+          j.warning && '**Content warnings:** ' + j.warning,
+          '\nOne Listener can join. Please check your capacity before accepting.',
+        ].filter(Boolean).join('\n'), footer: { text: 'Request ' + j.id } }],
       components: [row(button('join:' + j.id + ':' + j.generation, 'Join Request', 1))],
       allowedMentions: quiet,
     });
     this.update(j, 'notice=?', message.id);
   }
 
-  async create(i, c, actor) {
+  async picker(i, c, actor, parent, draft, key, page) {
+    const options = [];
+    const candidates = this.db.prepare('SELECT user FROM safe_available WHERE guild=? AND user<>? ORDER BY user').all(c.guild, actor.id);
+    for (const { user } of candidates) {
+      const person = await member(i.guild, user).catch(error => { if (error.code !== 10007) throw error; });
+      if (person && this.eligible(person, c, parent))
+        options.push({ label: person.displayName, description: '@' + person.user.username, value: person.id });
+      if (options.length > (page + 1) * 25) break;
+    }
+    if (!options.length) return i.editReply('No other Listeners are available right now. No request was sent. Try again later or reopen the form to choose another option.');
+    if (!key) {
+      key = randomUUID();
+      this.pickers.set(key, draft);
+      setTimeout(() => this.pickers.delete(key), 300000).unref();
+    }
+    page = Math.min(page, Math.floor((options.length - 1) / 25));
+    const components = [row({ type: 3, custom_id: 'safe:pick:' + key, placeholder: 'Choose an available Listener',
+      options: options.slice(page * 25, page * 25 + 25) })];
+    const buttons = [];
+    if (page > 0) buttons.push(button('page:' + key + ':' + (page - 1), 'Previous'));
+    if (options.length > (page + 1) * 25) buttons.push(button('page:' + key + ':' + (page + 1), 'Next'));
+    if (buttons.length) components.push(row(...buttons));
+    return i.editReply({ content: 'Choose one Listener to send a private invitation. This menu expires five minutes after opening. Nobody has been notified yet.', components });
+  }
+
+  async create(i, c, actor, action, key, version) {
     const { parent, notices } = await validate(i.guild, c);
     check(can(parent, actor, ...speak), 'Ask staff for access to the Safe Space parent and permission to speak in threads.');
-    const kind = i.fields.getStringSelectValues('support')[0];
-    const choice = i.fields.getStringSelectValues('preference')[0];
-    const warnings = i.fields.getStringSelectValues('warnings') ?? [];
-    const labels = form.components[3].component.options.map(o => o.value);
+    const draft = action === 'submit' ? {
+      user: actor.id, panel: c.message, kind: i.fields.getStringSelectValues('support')[0],
+      choice: i.fields.getStringSelectValues('preference')[0], warnings: i.fields.getStringSelectValues('warnings') ?? [],
+    } : this.pickers.get(key);
+    check(draft?.user === actor.id && draft.panel === c.message, 'This selection expired or is no longer active. Reopen the pinned request form.');
+    const { kind, choice, warnings } = draft;
+    const labels = form.components[2].component.options.map(o => o.value);
     check(support.includes(kind) && preferences.includes(choice) && warnings.every(w => labels.includes(w)), 'This form has outdated choices. Open a new form from the pinned panel.');
-    const target = i.fields.getSelectedUsers('target')?.first()?.id;
-    const pref = choice === preferences[2] ? 'mods' : choice === preferences[0] ? 'any' : target;
+    if (choice === preferences[1] && action !== 'pick')
+      return this.picker(i, c, actor, parent, draft, key, Number(version ?? 0));
+    const target = action === 'pick' ? i.values[0] : undefined;
+    if (action === 'pick') check(target && !['any','mods'].includes(target), 'Choose a Listener from the menu.');
+    const pref = choice === preferences[2] ? 'mods' : choice === preferences[1] ? target : 'any';
     check(pref && pref !== actor.id, 'Select another Listener for a specific request.');
     if (pref !== 'any' && pref !== 'mods')
       check(this.eligible(await member(i.guild, pref), c, parent), 'That Listener is not available. Choose another or try again later.');
     const prior = this.db.prepare('SELECT thread FROM safe_requests WHERE guild=? AND requester=? AND closed IS NULL').get(c.guild, actor.id);
     if (prior) return i.editReply('You already have a space. Ask staff if you need help: https://discord.com/channels/' + c.guild + '/' + prior.thread);
+    if (key) this.pickers.delete(key);
     const id = randomUUID().slice(0, 12);
     const thread = await parent.threads.create({ name: 'Space ' + id, type: ChannelType.PrivateThread, invitable: false });
     try {
@@ -362,7 +432,7 @@ export class SafeSpace {
       await thread.send({ ...controls, content: controls.content + '\nRequested support: **' + kind + '**' });
       await thread.members.add(actor.id);
       const j = this.get(id);
-      if (pref === 'any') await this.notify(notices, j);
+      if (pref === 'any') await this.notify(notices, j, choice === namedRequest);
       else if (pref === 'mods') await notices.send({ content: 'Moderator attention requested. Check /safe-space queue.', allowedMentions: quiet });
       else {
         const listener = await member(i.guild, pref);

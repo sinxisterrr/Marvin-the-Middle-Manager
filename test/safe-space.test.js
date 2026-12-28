@@ -39,6 +39,79 @@ function fixture(t) {
   return { db, thread, added, interaction, safe: new SafeSpace({}, db) };
 }
 
+test('specific picker filters roles, pages, and rechecks eligibility before creating a space', async t => {
+  const { safe, db, interaction } = fixture(t);
+  const make = action => ({ ...interaction('owner', action), channelId: 'panel', message: { id: 'panel-id' },
+    fields: { getStringSelectValues: name => ({ support: ['Advice welcome'], preference: ['A specific Listener'], warnings: [] })[name] } });
+  const { guild } = make('submit');
+  const fetch = guild.members.fetch;
+  let revoked = false;
+  guild.members.fetch = async opts => {
+    const p = await fetch(opts);
+    p.displayName = p.user.username = opts.user;
+    if (revoked || opts.user === 'owner') p.roles.cache.delete('listener');
+    return p;
+  };
+  db.exec("DELETE FROM safe_requests; INSERT INTO safe_available VALUES ('g','outsider'),('g','owner')");
+  const submit = make('submit');
+  await safe.handle(submit);
+  const menu = submit.result.components[0].components[0];
+  assert.deepEqual(menu.options.map(o => o.value), ['a','b']);
+  revoked = true;
+  const pick = { ...make('pick'), customId: menu.custom_id, values: ['a'] };
+  await safe.handle(pick);
+  assert.match(pick.result.content, /not available/);
+  const empty = make('submit');
+  await safe.handle(empty);
+  assert.match(empty.result, /No other Listeners/);
+  revoked = false;
+  for (let n = 0; n < 24; n++) db.prepare("INSERT INTO safe_available VALUES ('g',?)").run('z' + n);
+  await safe.handle(submit);
+  assert.equal(submit.result.components[0].components[0].options.length, 25);
+  const next = { ...make('page'), customId: submit.result.components[1].components[0].custom_id };
+  await safe.handle(next);
+  assert.equal(next.result.components[0].components[0].options.length, 1);
+});
+
+test('admin can configure four moderator roles while a space is open', async t => {
+  const { safe, interaction } = fixture(t);
+  const i = interaction('admin');
+  const roles = await i.guild.roles.fetch();
+  const ids = ['mod','admin1','admin2','admin3'];
+  for (const id of ids.slice(1)) roles.set(id, { id, permissions: { has: () => true } });
+  const desk = await i.guild.channels.fetch('notices');
+  const orig = desk.permissionsFor;
+  desk.permissionsFor = who => ids.includes(who.id) ? { has: () => true } : orig(who);
+  i.guild.members.fetch = async ({user}) => ({ user: { bot: false }, permissions: { has: () => user === 'admin' }, roles: { cache: new Set([user]) } });
+  i.commandName = 'safe-space-admin';
+  i.options = { getSubcommand: () => 'moderators', getRole: key => roles.get(ids[Number(key.at(-1))-1]) };
+  await safe.handle(i);
+  assert.match(i.result.content, /admin3/);
+  for (const user of [...ids, 'outsider']) {
+    const q = { ...interaction(user), customId: undefined, commandName: 'safe-space', options: { getSubcommand: () => 'queue' } };
+    await safe.handle(q);
+    assert.equal(q.result.content.startsWith('Private moderator queue'), ids.includes(user));
+  }
+});
+
+test('desk cards hide identity by default and clear sensitive details on acceptance', async t => {
+  const { safe, interaction } = fixture(t);
+  let card;
+  const desk = { send: async body => { card = body; return { id: 'msg' }; } };
+  const j = { ...safe.get('abc'), support: 'Advice welcome', warning: 'Grief', participants: '["b"]' };
+  await safe.notify(desk, j);
+  assert.doesNotMatch(JSON.stringify(card), /owner/);
+  assert.match(card.embeds[0].description, /here:\*\* 1/);
+  await safe.notify(desk, j, true);
+  assert.match(card.embeds[0].description, /<@owner>/);
+  assert.deepEqual(card.allowedMentions.parse, []);
+  const accept = interaction('a');
+  accept.message.edit = async body => { card = body; };
+  await safe.handle(accept);
+  assert.match(card.embeds[0].title, /accepted/);
+  assert.doesNotMatch(JSON.stringify(card), /owner|Grief/);
+});
+
 test('Safe Space commands serialize and admin setup defaults to administrators', () => {
   assert.equal(commands.find(c => c.name === 'safe-space-admin').default_member_permissions, '8');
 });

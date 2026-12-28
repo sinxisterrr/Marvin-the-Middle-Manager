@@ -10,11 +10,19 @@ export const commands = [
   new SlashCommandBuilder().setName('safe-space-admin').setDescription('Configure and publish Safe Space')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand(s => {
+      s.setName('moderators').setDescription('Replace the full list of Safe Space moderator roles without republishing panels');
+      for (let n = 1; n <= 4; n++)
+        s.addRoleOption(o => o.setName('role' + n).setDescription('Moderator role ' + n).setRequired(n === 1));
+      return s;
+    })
+    .addSubcommand(s => {
       s.setName('setup').setDescription('Validate channels and publish the request panel');
       for (const name of ['access', 'listener', 'moderator'])
         s.addRoleOption(o => o.setName(name).setDescription(name + ' role').setRequired(true));
       for (const name of ['parent', 'notices', 'panel'])
         s.addChannelOption(o => o.setName(name).setDescription(name + ' text channel').addChannelTypes(ChannelType.GuildText).setRequired(true));
+      for (let n = 2; n <= 4; n++)
+        s.addRoleOption(o => o.setName('moderator' + n).setDescription('Additional moderator role ' + n));
       return s.addChannelOption(o => o.setName('community').setDescription('Optional shared discussion channel for the second button').addChannelTypes(ChannelType.GuildText));
     }),
   new SlashCommandBuilder()
