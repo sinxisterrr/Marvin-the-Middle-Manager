@@ -125,7 +125,8 @@ export class SafeSpace {
       let [, action, id, version] = (i.customId ?? '').split(':');
       const config = this.db.prepare('SELECT * FROM safe_config WHERE guild = ?').get(guild);
       if (action === 'request' || action === 'community') {
-        check(config && i.channelId === config.panel && i.message.id === config.message && has(i.member, config.access));
+        check(config && i.channelId === config.panel && i.message?.id === config.message, 'This panel is outdated. Use the latest pinned Safe Space panel.');
+        check(has(i.member, config.access), 'You need the Safe Space access role. Ask staff how to opt in.');
         if (action === 'request') return await i.showModal(form);
         await i.deferReply(privateReply);
         const channel = await i.guild.channels.fetch(id, { force: true });
@@ -141,10 +142,10 @@ export class SafeSpace {
       this.busy.add(guild);
       try {
         const actor = await member(i.guild, user);
-        check(!actor.user.bot);
+        check(!actor.user.bot, 'Bot accounts cannot use Safe Space.');
         const reply = content => i.editReply({ content, allowedMentions: quiet });
         if (i.commandName === 'safe-space-admin') {
-          check(actor.permissions.has(P.Administrator));
+          check(actor.permissions.has(P.Administrator), 'Only administrators can configure Safe Space.');
           check(!this.db.prepare('SELECT 1 FROM safe_requests WHERE guild=? AND closed IS NULL').get(guild),
             'Close active spaces before changing configuration.');
           const c = { guild };
@@ -177,7 +178,7 @@ export class SafeSpace {
           check(has(actor, config.listener), 'The Listener role is required.');
           if (action === 'desk') {
             check(i.channelId === config.notices && ['on','off','status'].includes(id) &&
-              this.db.prepare('SELECT 1 FROM safe_desk WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id));
+              this.db.prepare('SELECT 1 FROM safe_desk WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id), 'These settings are outdated. Use the pinned Listener settings in the current Listener desk.');
             if (id === 'status') return await reply(this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user)
               ? 'You’re available for new requests.' : 'You’re unavailable for new requests.');
           }
@@ -186,14 +187,15 @@ export class SafeSpace {
           return await reply(on ? 'Available for new requests.' : 'Unavailable. Existing spaces are unchanged.');
         }
         if (action === 'submit') {
-          check(i.channelId === config.panel && i.message?.id === config.message && has(actor, config.access));
+          check(config && i.channelId === config.panel && i.message?.id === config.message, 'This panel is outdated. Use the latest pinned Safe Space panel.');
+          check(has(actor, config.access), 'You need the Safe Space access role. Ask staff how to opt in.');
           return await this.create(i, config, actor);
         }
         if (i.commandName === 'safe-space' && i.options.getSubcommand() === 'accept') {
           action = 'join';
           id = i.options.getString('id', true).trim();
         } else if (i.commandName === 'safe-space') {
-          check(mod);
+          check(mod, 'Only the configured moderators can open the queue.');
           const jobs = this.db.prepare("SELECT * FROM safe_requests WHERE guild=? AND (preference='mods' OR assistance=1) AND status='open' LIMIT 20").all(guild);
           return await i.editReply({ content: 'Private moderator queue (up to 20).',
             components: jobs.length ? [row({ type: 3, custom_id: 'safe:moderate', options: jobs.map(j => ({
@@ -204,42 +206,56 @@ export class SafeSpace {
         const j = this.db.prepare('SELECT * FROM safe_requests WHERE guild=? AND ' +
           (action === 'moderate' ? 'id=?' : action === 'join' ? 'id=?' : 'thread=?'))
           .get(guild, action === 'moderate' ? i.values[0] : action === 'join' ? id : i.channelId);
-        check(j && !j.closed && j.thread);
-        if (action === 'join') check(j.preference && j.preference !== 'mods' && (j.preference === 'any' || j.preference === user));
-        if (action === 'moderate') check(mod);
+        const inviteError = i.commandName === 'safe-space'
+          ? 'No active invitation matches your account and this ID. Check the ID and server in your DM.'
+          : 'This invitation is no longer active. Check the Listener desk for a current request.';
+        check(j && !j.closed && j.thread, action === 'join' ? inviteError : 'This space is closed or no longer exists. Use the pinned panel to request a new space.');
+        if (action === 'join') {
+          check(j.requester !== user, 'You can’t join your own request as a Listener.');
+          check(!JSON.parse(j.participants).includes(user), 'You already joined this space. Open it in the listening room.');
+          check(j.preference === 'any'
+            ? String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice
+            : j.preference === user && i.commandName === 'safe-space', inviteError);
+        }
+        if (action === 'moderate') check(mod, 'Only configured moderators can respond to the queue.');
         const owner = j.requester === user;
         const people = JSON.parse(j.participants);
-        check(owner || mod || people.includes(user) || action === 'join');
+        check(owner || mod || people.includes(user) || action === 'join', 'Only participants and moderators can use these controls.');
         const thread = await i.guild.channels.fetch(j.thread, { force: true });
         check(thread?.type === ChannelType.PrivateThread && thread.parentId === config.parent && thread.guildId === guild && thread.invitable === false,
           'Check the private thread parent and disable member invitations.');
         if (action === 'close' || action === 'lock' || j.status === 'closing') {
-          check((owner && action === 'close') || (mod && ['close','lock'].includes(action)));
+          check((owner && action === 'close') || (mod && ['close','lock'].includes(action)),
+            j.status === 'closing' ? 'This space is closing.' : action === 'lock' ? 'Only moderators can lock a space.' : 'Only the requester or a moderator can close this space.');
           this.update(j, "status='closing', preference=NULL, warning=NULL, support=NULL, assistance=0");
           await thread.edit({ locked: true, archived: true });
           if (j.notice) await i.guild.channels.fetch(config.notices).then(ch => ch.messages.delete(j.notice)).catch(() => {});
           this.update(j, "status='closed', closed=?, participants='[]', notice=NULL", new Date().toISOString());
           return await reply('Locked and archived, not deleted.');
         }
-        check((j.status === 'open' || (j.status === 'joining' && ['remove','drop'].includes(action))) && !thread.locked);
+        check(!thread.locked, 'This space is locked. Ask a moderator for help.');
+        check(j.status === 'open' || (j.status === 'joining' && ['remove','drop'].includes(action)), 'A Listener is joining. Try again shortly.');
         if (action === 'moderate') {
-          check(mod && !owner && (j.preference === 'mods' || j.assistance) && can(thread, actor, ...speak));
+          check(!owner, 'You can’t respond to your own request as a moderator.');
+          check(j.preference === 'mods' || j.assistance, 'This request is no longer in the queue. Refresh with /safe-space queue.');
+          check(can(thread, actor, ...speak), 'You need access to read and post in this thread. Ask an administrator.');
           await thread.members.add(user);
           this.update(j, "assistance=0, preference=CASE WHEN preference='mods' THEN NULL ELSE preference END, warning=CASE WHEN preference='mods' THEN NULL ELSE warning END, support=CASE WHEN preference='mods' THEN NULL ELSE support END");
           return await reply(thread.url);
         }
         if (action === 'join') {
-          check(!owner && !people.includes(user) && j.preference && j.preference !== 'mods' &&
-            (j.preference === 'any' ? String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice : j.preference === user && i.commandName === 'safe-space'));
           const { parent } = await validate(i.guild, config);
           check(has(actor, config.listener), 'You need the Listener role to join.');
           check(this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user),
             'Choose Available in the pinned Listener settings, then press Join Request again.');
-          check(this.eligible(actor, config, parent), 'Check your listening room access. Listeners need thread posting access and cannot have Manage Threads unless they own the server.');
+          check(can(parent, actor, P.ViewChannel), 'You can’t view the listening room. Ask staff for access.');
+          check(can(parent, actor, P.ReadMessageHistory), 'You need Read Message History in the listening room. Ask staff for help.');
+          check(can(parent, actor, P.SendMessagesInThreads), 'You need Send Messages in Threads in the listening room. Ask staff for help.');
+          check(actor.guild?.ownerId === user || !can(parent, actor, P.ManageThreads), 'Your Manage Threads permission gives you access to all private threads. Only the server owner is exempt from this Listener restriction.');
           check(!thread.archived, 'Have a moderator reopen the inactive thread first.');
           const claim = this.db.prepare("UPDATE safe_requests SET status='joining',participants=? WHERE id=? AND status='open' AND generation=? AND preference IS NOT NULL")
             .run(JSON.stringify([...people, user]), j.id, j.generation);
-          check(claim.changes);
+          check(claim.changes, 'Another Listener claimed this invitation. Check the desk for other requests.');
           try {
             await thread.members.add(user);
           } catch (error) {
@@ -256,7 +272,8 @@ export class SafeSpace {
           : j.preference === 'any' ? 'You’re already waiting for an available Listener. Once someone joins, you can request another.'
           : 'You’re waiting for the specific Listener you invited. No one else has been invited.';
         if (action === 'another') {
-          check(owner && has(actor, config.access));
+          check(owner, 'Only the person who opened this space can invite another Listener.');
+          check(has(actor, config.access), 'You need the Safe Space access role. Ask staff to check your roles.');
           if (j.preference) return await reply(pending);
           check(people.length < 25, 'This space already has 25 Listeners.');
           const { notices } = await validate(i.guild, config);
@@ -268,21 +285,21 @@ export class SafeSpace {
           return await reply('One additional Listener may join and see earlier messages.');
         }
         if (action === 'help') {
-          check(people.includes(user));
+          check(people.includes(user), 'Only a Listener who joined this space can use this button. You can contact staff directly.');
           this.update(j, 'assistance=1');
           await i.guild.channels.fetch(config.notices).then(ch => ch.send({ content: 'Moderator assistance requested. Check /safe-space queue.', allowedMentions: quiet })).catch(() => {});
           return await reply('Flagged in /safe-space queue. Moderators must check the queue; this is not an emergency service.');
         }
         if (action === 'remove') {
-          check(owner || mod);
+          check(owner || mod, 'Only the requester or a moderator can remove a Listener.');
           check(people.length, 'No Listener has joined to remove.' + (owner && j.preference ? ' ' + pending : ''));
           return await i.editReply({ components: [row({ type: 3, custom_id: 'safe:drop', options: people.slice(0, 25).map(value => ({
             label: i.guild.members.cache.get(value)?.displayName ?? value, value,
           })) })] });
         }
-        check(action === 'leave' || (action === 'drop' && (owner || mod)));
+        check(action === 'leave' || (action === 'drop' && (owner || mod)), 'Only the requester or a moderator can remove someone else.');
         const target = action === 'leave' ? user : i.values[0];
-        check(people.includes(target));
+        check(people.includes(target), 'This Listener is not in the space. Only joined Listeners can leave; requesters can use Close Safe Space.');
         await thread.members.remove(target).catch(e => { if (e.code !== 10007) throw e; });
         if (j.notice) await i.guild.channels.fetch(config.notices).then(ch => ch.messages.delete(j.notice)).catch(() => {});
         this.update(j, "participants=?, status='open', preference=NULL, warning=NULL, support=NULL, notice=NULL", JSON.stringify(people.filter(x => x !== target)));
@@ -328,7 +345,7 @@ export class SafeSpace {
     const choice = i.fields.getStringSelectValues('preference')[0];
     const warnings = i.fields.getStringSelectValues('warnings') ?? [];
     const labels = form.components[3].component.options.map(o => o.value);
-    check(support.includes(kind) && preferences.includes(choice) && warnings.every(w => labels.includes(w)));
+    check(support.includes(kind) && preferences.includes(choice) && warnings.every(w => labels.includes(w)), 'This form has outdated choices. Open a new form from the pinned panel.');
     const target = i.fields.getSelectedUsers('target')?.first()?.id;
     const pref = choice === preferences[2] ? 'mods' : choice === preferences[0] ? 'any' : target;
     check(pref && pref !== actor.id, 'Select another Listener for a specific request.');

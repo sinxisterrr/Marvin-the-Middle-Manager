@@ -130,6 +130,30 @@ test('pending invitation is explained without replacing it', async t => {
   }
 });
 
+test('denials explain the next step privately without exposing private invitations', async t => {
+  const { safe, interaction, added, db } = fixture(t);
+  const reason = async i => {
+    await safe.handle(i);
+    assert.equal(i.deferred, true);
+    return i.result.content;
+  };
+  assert.match(await reason(interaction('outsider')), /Listener role/);
+  assert.match(await reason(interaction('c')), /Choose Available/);
+  assert.match(await reason(interaction('owner')), /own request/);
+  assert.match(await reason(interaction('owner', 'lock')), /Only moderators/);
+  assert.match(await reason(interaction('a', 'join:abc:5')), /no longer active/);
+  const parent = await interaction('a').guild.channels.fetch('parent');
+  const original = parent.permissionsFor;
+  parent.permissionsFor = who => who.id === 'a' ? { has: () => true } : original(who);
+  assert.match(await reason(interaction('a')), /Manage Threads/);
+  db.prepare("UPDATE safe_requests SET preference='b'").run();
+  const accept = id => reason({ ...interaction('a'), customId: undefined, commandName: 'safe-space',
+    options: { getSubcommand: () => 'accept', getString: () => id } });
+  assert.equal(await accept('abc'), await accept('missing'));
+  assert.match(await accept('abc'), /Check the ID/);
+  assert.deepEqual(added, []);
+});
+
 test('one acceptance per consent, including replay after restart', async t => {
   const { db, safe, added, interaction } = fixture(t);
   await Promise.all(['a','b'].map(id => safe.handle(interaction(id))));
