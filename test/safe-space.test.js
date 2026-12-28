@@ -40,6 +40,27 @@ test('Safe Space commands serialize and admin setup defaults to administrators',
   assert.equal(commands.find(c => c.name === 'safe-space-admin').default_member_permissions, '8');
 });
 
+test('bot thread permission only blocks when the bot can see the parent', async t => {
+  const { safe, interaction, added } = fixture(t);
+  const i = interaction('a');
+  const roles = await i.guild.roles.fetch();
+  const permissions = { has: () => false };
+  roles.set('Todd', { id: 'Todd', tags: { botId: 'todd-account' }, permissions });
+  const fetch = i.guild.members.fetch;
+  i.guild.members.fetch = opts => opts.user === 'todd-account'
+    ? { id: opts.user, permissions } : fetch(opts);
+  const parent = await i.guild.channels.fetch('parent');
+  const original = parent.permissionsFor;
+  let visible = true;
+  parent.permissionsFor = who => ['Todd', 'todd-account'].includes(who.id)
+    ? { has: flags => flags.every(flag => flag === P.ManageThreads || visible) } : original(who);
+  await safe.handle(i);
+  assert.equal(added.length, 0);
+  visible = false;
+  await safe.handle(interaction('a'));
+  assert.equal(added.length, 1);
+});
+
 test('one acceptance per consent, including replay after restart', async t => {
   const { db, safe, added, interaction } = fixture(t);
   await Promise.all(['a','b'].map(id => safe.handle(interaction(id))));

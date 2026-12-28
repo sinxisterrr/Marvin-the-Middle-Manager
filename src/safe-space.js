@@ -65,9 +65,17 @@ export async function validate(g, c) {
     'Give Listeners and moderators access to the notices channel.');
   for (const role of roles.values()) {
     if (role.permissions.has(P.Administrator) || role.tags?.botId === me.id) continue;
-    check(ids.slice(1).includes(role.id) || !can(notices, role, P.ViewChannel),
+    // A bot-managed role belongs to one account. Check its combined roles
+    // and member overrides before blocking setup on a role-level flag.
+    let subject = role;
+    if (role.tags?.botId && (can(notices, role, P.ViewChannel) || can(parent, role, P.ManageThreads))) {
+      subject = await g.members.fetch({ user: role.tags.botId, force: true });
+      if (subject.permissions.has(P.Administrator)) continue;
+    }
+    check(ids.slice(1).includes(role.id) || !can(notices, subject, P.ViewChannel),
       'Hide notices from @everyone and all roles except Listeners and moderators.');
-    check(role.id === c.moderator || !can(parent, role, P.ManageThreads),
+    check(role.id === c.moderator || !can(parent, subject, P.ManageThreads) ||
+      (subject !== role && !can(parent, subject, P.ViewChannel)),
       'Manage Threads detected for <@&' + role.id + '> (' + role.id + ') in <#' + parent.id + '>. Check channel overrides and inherited server permissions. Do not remove Administrator.');
   }
   for (const overwrite of notices.permissionOverwrites.cache.values())
