@@ -22,6 +22,7 @@ function fixture(t) {
       if (id === 'notices') return ['listener','mod'].includes(who.id);
       return ![p].flat().includes(P.ManageThreads);
     } }) }]));
+  channels.get('parent').permissionOverwrites.cache.set('g', { type: 0, id: 'g', deny: { has: p => p === P.ManageThreads } });
   channels.set('thread', thread);
   const guild = { id: 'g', roles: { fetch: async () => roles }, channels: { fetch: async id => channels.get(id) },
     members: { fetchMe: async () => ({ id: 'bot' }), fetch: async ({ user }) => ({
@@ -50,6 +51,7 @@ test('bot thread permission only blocks when the bot can see the parent', async 
   i.guild.members.fetch = opts => opts.user === 'todd-account'
     ? { id: opts.user, permissions } : fetch(opts);
   const parent = await i.guild.channels.fetch('parent');
+  parent.permissionOverwrites.cache.set('Todd', { type: 0, id: 'Todd' });
   const original = parent.permissionsFor;
   let visible = true;
   parent.permissionsFor = who => ['Todd', 'todd-account'].includes(who.id)
@@ -57,6 +59,44 @@ test('bot thread permission only blocks when the bot can see the parent', async 
   await safe.handle(i);
   assert.equal(added.length, 0);
   visible = false;
+  await safe.handle(interaction('a'));
+  assert.equal(added.length, 1);
+});
+
+test('hidden Countess role only blocks when combined roles actually grant access', async t => {
+  const { safe, interaction, added } = fixture(t);
+  const i = interaction('a');
+  const permissions = { has: () => false };
+  (await i.guild.roles.fetch()).set('countess', { id: 'countess', permissions });
+  const member = { id: 'holder', permissions, roles: { cache: new Set(['countess','access']) } };
+  i.guild.members.list = async () => new Map([[member.id, member]]);
+  const parent = await i.guild.channels.fetch('parent');
+  parent.permissionOverwrites.cache.clear();
+  const original = parent.permissionsFor;
+  parent.permissionsFor = who => ['countess','holder'].includes(who.id)
+    ? { has: flags => flags.every(flag => flag === P.ManageThreads || who.roles?.cache.has('access')) }
+    : original(who);
+  await safe.handle(i);
+  assert.equal(added.length, 0);
+  member.roles.cache.delete('access');
+  await safe.handle(interaction('a'));
+  assert.equal(added.length, 1);
+});
+
+test('checks category roles but skips unrelated roles with a room-wide thread deny', async t => {
+  const { safe, interaction, added } = fixture(t);
+  const i = interaction('a');
+  const roles = await i.guild.roles.fetch();
+  roles.set('outside', { id: 'outside', get permissions() { throw Error('unrelated role checked'); } });
+  roles.set('inside', { id: 'inside', permissions: { has: () => false } });
+  const parent = await i.guild.channels.fetch('parent');
+  const cache = new Map([['inside', { type: 0, id: 'inside' }]]);
+  parent.parent = { permissionOverwrites: { cache } };
+  const original = parent.permissionsFor;
+  parent.permissionsFor = who => who.id === 'inside' ? { has: () => true } : original(who);
+  await safe.handle(i);
+  assert.equal(added.length, 0);
+  cache.clear();
   await safe.handle(interaction('a'));
   assert.equal(added.length, 1);
 });
