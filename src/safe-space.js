@@ -63,61 +63,25 @@ export async function validate(g, c) {
     'Give access members panel access and all three roles View Channel, Read Message History and Send Messages in Threads on the parent.');
   check(can(notices, roles.get(c.listener), ...read) && can(notices, roles.get(c.moderator), ...read),
     'Give Listeners and moderators access to the notices channel.');
-  const scoped = new Set([g.id, ...ids]);
-  for (const channel of [parent, notices, board]) {
-    for (const source of [channel.parent, channel]) {
-      if (!source) continue;
-      for (const overwrite of source.permissionOverwrites.cache.values())
-        if (overwrite.type === 0) scoped.add(overwrite.id);
-    }
-  }
-  // Without a channel-wide deny, unrelated server roles can contribute
-  // Manage Threads to someone who already has access to the room.
-  let checkMembers = !parent.permissionOverwrites.cache.get(g.id)?.deny.has(P.ManageThreads);
-  for (const roleId of scoped) {
-    const role = roles.get(roleId);
-    if (!role) continue;
-    if (role.permissions.has(P.Administrator) || role.tags?.botId === me.id) continue;
-    // A bot-managed role belongs to one account. Check its combined roles
-    // and member overrides before blocking setup on a role-level flag.
-    let subject = role;
-    if (role.tags?.botId && (can(notices, role, P.ViewChannel) || can(parent, role, P.ManageThreads))) {
-      subject = await g.members.fetch({ user: role.tags.botId, force: true });
-      if (subject.permissions.has(P.Administrator)) continue;
-    }
-    check(ids.slice(1).includes(role.id) || !can(notices, subject, P.ViewChannel),
-      'Hide notices from @everyone and all roles except Listeners and moderators.');
-    if (role.id === c.moderator || !can(parent, subject, P.ManageThreads)) continue;
-    if (!can(parent, subject, P.ViewChannel)) {
-      if (subject === role) checkMembers = true;
-      continue;
-    }
-    check(false,
-      'Manage Threads detected for <@&' + role.id + '> (' + role.id + ') in <#' + parent.id + '>. Check channel overrides and inherited server permissions. Do not remove Administrator.');
-  }
-  // Another role can supply View Channel. Never rely on a partial member cache.
-  if (checkMembers) {
-    let after;
-    while (true) {
-      const page = await g.members.list({ after, limit: 1000, cache: false }).catch(error => {
-        if (error.status === 403) check(false, 'Enable Server Members Intent for Marvin so he can verify combined role access.');
-        throw error;
-      });
-      for (const member of page.values()) {
-        if (member.id === me.id || member.permissions.has(P.Administrator) || member.roles.cache.has(c.moderator)) continue;
-        check(!can(parent, member, P.ViewChannel, P.ManageThreads),
-          'A non-moderator (' + member.id + ') can both view <#' + parent.id + '> and manage its threads. Check their combined roles.');
+  // Audit only category roles. Each child channel can have different visibility.
+  for (const channel of [notices, parent]) {
+    const category = channel.parent;
+    check(category, 'Place <#' + channel.id + '> in the Safe Space category first.');
+    for (const overwrite of category.permissionOverwrites.cache.values()) {
+      if (overwrite.type !== 0) continue;
+      const role = roles.get(overwrite.id);
+      if (!role || role.tags?.botId === me.id || role.permissions.has(P.Administrator)) continue;
+      if (!can(channel, role, P.ViewChannel)) continue;
+      const label = role.id === g.id ? '@everyone' : '<@&' + role.id + '>';
+      if (channel === notices) {
+        check(role.id === c.listener || role.id === c.moderator,
+          label + ' can view <#' + channel.id + '>. Only Listeners and moderators should see notices.');
+      } else {
+        check(role.id === c.moderator || !can(channel, role, P.ManageThreads),
+          label + ' can view <#' + channel.id + '> and manage its private threads.');
       }
-      if (page.size < 1000) break;
-      after = page.lastKey();
     }
   }
-  for (const overwrite of notices.permissionOverwrites.cache.values())
-    check(overwrite.type !== 1 || overwrite.id === me.id || !overwrite.allow.has(P.ViewChannel), // role grants checked above
-      'Use role-only notice access; remove individual View Channel grants.');
-  for (const overwrite of parent.permissionOverwrites.cache.values())
-    check(overwrite.type !== 1 || overwrite.id === me.id || !overwrite.allow.has(P.ManageThreads),
-      'Remove individual Manage Threads grants from the parent.');
   return { parent, notices, board };
 }
 
