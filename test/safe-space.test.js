@@ -94,15 +94,13 @@ test('admin can configure four moderator roles while a space is open', async t =
   }
 });
 
-test('desk cards hide identity by default and clear sensitive details on acceptance', async t => {
+test('open cards identify requester without pinging and clear details on acceptance', async t => {
   const { safe, interaction } = fixture(t);
   let card;
   const desk = { send: async body => { card = body; return { id: 'msg' }; } };
   const j = { ...safe.get('abc'), support: 'Advice welcome', warning: 'Grief', participants: '["b"]' };
   await safe.notify(desk, j);
-  assert.doesNotMatch(JSON.stringify(card), /owner/);
   assert.match(card.embeds[0].description, /here:\*\* 1/);
-  await safe.notify(desk, j, true);
   assert.match(card.embeds[0].description, /<@owner>/);
   assert.deepEqual(card.allowedMentions.parse, []);
   const accept = interaction('a');
@@ -110,6 +108,30 @@ test('desk cards hide identity by default and clear sensitive details on accepta
   await safe.handle(accept);
   assert.match(card.embeds[0].title, /accepted/);
   assert.doesNotMatch(JSON.stringify(card), /owner|Grief/);
+});
+
+test('additional open requests only identify the requester after confirmation', async t => {
+  const { safe, interaction } = fixture(t);
+  await safe.handle(interaction('a'));
+  const ask = interaction('owner','another');
+  const desk = await ask.guild.channels.fetch('notices');
+  const posts = [];
+  desk.send = async post => { posts.push(post); return { id: 'extra' }; };
+  await safe.handle(ask);
+  assert.match(ask.result.content, /see your name/);
+  assert.equal(posts.length, 0);
+  const customId = ask.result.components[0].components[0].custom_id;
+  await safe.handle({ ...interaction('owner','another'), customId });
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].embeds[0].description, /<@owner>/);
+});
+
+test('old anonymous forms cannot silently create a named notice', async t => {
+  const { safe, interaction } = fixture(t);
+  const i = { ...interaction('owner','submit'), channelId: 'panel', message: { id: 'panel-id' },
+    fields: { getStringSelectValues: name => ({ support: ['Advice welcome'], preference: ['Any available Listener'], warnings: [] })[name] } };
+  await safe.handle(i);
+  assert.match(i.result.content, /outdated choices/);
 });
 
 test('Safe Space commands serialize and admin setup defaults to administrators', () => {
