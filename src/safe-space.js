@@ -382,7 +382,6 @@ export class SafeSpace {
         if (action === 'help') {
           check(people.includes(user), 'Only a Listener who joined this space can use this button. You can contact staff directly.');
           this.update(j, 'assistance=1');
-          await i.guild.channels.fetch(config.notices).then(ch => ch.send({ content: 'Moderator assistance requested. Open My Tools → Moderator Queue.', allowedMentions: quiet })).catch(() => {});
           return await reply('Added to the moderator queue. Moderators must check the queue; this is not an emergency service.');
         }
         if (action === 'remove') {
@@ -498,8 +497,7 @@ export class SafeSpace {
       await thread.members.add(actor.id);
       const j = this.get(id);
       if (pref === 'any') await this.notify(notices, j);
-      else if (pref === 'mods') await notices.send({ content: 'Moderator attention requested. Open My Tools → Moderator Queue.', allowedMentions: quiet });
-      else {
+      else if (pref !== 'mods') {
         const listener = await member(i.guild, pref);
         check(this.eligible(listener, c, parent), 'Listener no longer available.');
         await listener.send({ content: ['Private support request ' + id, kind, warnings.join(', '),
@@ -511,6 +509,8 @@ export class SafeSpace {
       this.db.prepare('DELETE FROM safe_requests WHERE guild=? AND id=?').run(c.guild, id);
       throw new SafeError('Could not invite or notify the selected people. Check permissions or closed DMs and try again. The empty space was archived.');
     }
-    return i.editReply('Your private space: ' + thread.url + ' — please wait for someone to join.');
+    return i.editReply('Your private space: ' + thread.url + (pref === 'mods'
+      ? ' — added to the private moderator queue. Staff must check the queue; no automatic alert was sent.'
+      : ' — please wait for someone to join.'));
   }
 }

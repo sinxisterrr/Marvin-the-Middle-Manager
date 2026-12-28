@@ -312,6 +312,26 @@ test('requester closes privately and clears routing fields without deleting Disc
   assert.equal(safe.get('abc').status, 'closed');
   assert.equal(safe.get('abc').preference, null);
 });
+test('assistance and moderator-only requests enter the queue without posting to the desk', async t => {
+  const { safe, db, interaction, thread } = fixture(t);
+  await safe.handle(interaction('a'));
+  const help = interaction('a', 'help');
+  const desk = await help.guild.channels.fetch('notices');
+  const posts = [];
+  desk.send = async body => posts.push(body);
+  await safe.handle(help);
+  assert.equal(safe.get('abc').assistance, 1);
+  const parent = await help.guild.channels.fetch('parent');
+  parent.threads = { create: async () => ({ ...thread, id: 'second', url: 'private-link', send: async () => {} }) };
+  db.prepare("UPDATE safe_requests SET requester='prior'").run();
+  const submit = { ...interaction('owner','submit'), channelId: 'panel', message: { id: 'panel-id' },
+    fields: { getStringSelectValues: name => ({ support: ['Advice welcome'], preference: ['Moderation team only'], warnings: [] })[name] } };
+  await safe.handle(submit);
+  assert.match(submit.result, /private moderator queue/);
+  assert.equal(safe.queueMenu('g').components[0].options.length, 2);
+  assert.deepEqual(posts, []);
+});
+
 test('personal toggle and moderator queue update in place and recount on acceptance', async t => {
   const { db, interaction, safe, thread } = fixture(t);
   db.exec("UPDATE safe_requests SET preference='mods'; INSERT INTO safe_requests (id,guild,thread,requester,status,created,assistance) VALUES ('help','g','other','z','open','now',1)");
