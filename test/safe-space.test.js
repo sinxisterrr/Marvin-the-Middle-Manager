@@ -312,6 +312,37 @@ test('requester closes privately and clears routing fields without deleting Disc
   assert.equal(safe.get('abc').status, 'closed');
   assert.equal(safe.get('abc').preference, null);
 });
+test('requester can alert staff once; queue is restricted and visibility changes stop delivery', async t => {
+  const { safe, interaction, db } = fixture(t);
+  const help = interaction('owner','help');
+  const guild = help.guild;
+  const posts = [];
+  const cache = new Map([['g', { deny: { has: () => true }, allow: { has: () => false } }]]);
+  const staff = { guildId: 'g', type: ChannelType.GuildText, permissionOverwrites: { cache },
+    permissionsFor: who => ({ has: () => ['bot','mod'].includes(who.id) }), send: async msg => posts.push(msg) };
+  const fetch = guild.channels.fetch;
+  guild.channels.fetch = async id => id === 'staff' ? staff : fetch(id);
+  db.exec("INSERT INTO safe_alerts VALUES ('g','staff')");
+  await safe.handle(help);
+  assert.equal(safe.get('abc').assistance, 1);
+  assert.match(help.result.content, /alert was posted/);
+  await safe.handle(interaction('owner','help'));
+  assert.equal(posts.length, 1);
+  assert.doesNotMatch(JSON.stringify(posts), /owner|abc|thread/);
+  const click = () => ({ ...interaction('owner','staffQueue'), channelId: 'staff' });
+  const denied = click();
+  await safe.handle(denied);
+  assert.match(denied.result.content, /Only configured/);
+  guild.members.fetch = async () => ({ user: { bot: false }, roles: { cache: new Set(['mod']) } });
+  const allowed = click();
+  await safe.handle(allowed);
+  assert.match(allowed.result.content, /Queue \(1\)/);
+  cache.set('listener', { type: 0, id: 'listener', allow: { has: () => true } });
+  const c = db.prepare('SELECT * FROM safe_config').get();
+  assert.match(await safe.alertStaff(guild, c), /not confirmed/);
+  assert.equal(posts.length, 1);
+});
+
 test('assistance and moderator-only requests enter the queue without posting to the desk', async t => {
   const { safe, db, interaction, thread } = fixture(t);
   await safe.handle(interaction('a'));

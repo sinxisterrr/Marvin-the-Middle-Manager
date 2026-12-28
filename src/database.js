@@ -13,6 +13,7 @@ export function openDatabase(filename) {
       guild TEXT PRIMARY KEY, access TEXT, listener TEXT, moderator TEXT,
       parent TEXT, notices TEXT, panel TEXT, message TEXT
     );
+    CREATE TABLE IF NOT EXISTS safe_alerts (guild TEXT PRIMARY KEY, channel TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS safe_desk (
       guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL
     );

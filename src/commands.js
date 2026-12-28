@@ -9,6 +9,8 @@ export const commands = [
     .addSubcommand(s => s.setName('queue').setDescription('Private moderator requests and assistance')),
   new SlashCommandBuilder().setName('safe-space-admin').setDescription('Configure and publish Safe Space')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(s => s.setName('alerts').setDescription('Set a private moderator alert channel, or omit channel to disable alerts')
+      .addChannelOption(o => o.setName('channel').setDescription('Staff-only text channel').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand(s => {
       s.setName('moderators').setDescription('Replace the full list of Safe Space moderator roles without republishing panels');
       for (let n = 1; n <= 4; n++)

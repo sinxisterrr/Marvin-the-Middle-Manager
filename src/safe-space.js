@@ -37,7 +37,7 @@ const form = {
 };
 const controls = {
   allowedMentions: quiet,
-  content: '## Welcome to your Safe Space\nShare only what you choose. Listeners are volunteers, not professionals. Please keep this conversation private. Administrators and people with Manage Threads can see it. Closing locks and archives it, **not** deletes it. Anyone who joins can read earlier messages.\nRequester: invite one more Listener, remove someone or close. Listeners: leave or ask for moderator help. Moderators can remove participants, lock or close. If the thread goes inactive, reopen it before using the controls.',
+  content: '## Welcome to your Safe Space\nShare only what you choose. Listeners are volunteers, not professionals. Please keep this conversation private. Administrators and people with Manage Threads can see it. Closing locks and archives it, **not** deletes it. Anyone who joins can read earlier messages.\nRequester: ask for moderator help, invite one more Listener, remove someone or close. Listeners: leave or ask for moderator help. Moderators can remove participants, lock or close. If the thread goes inactive, reopen it before using the controls.',
   components: [
     row(button('another', 'Request another Listener'), button('remove', 'Remove a Listener'), button('close', 'Close Safe Space', 4)),
     row(button('leave', 'Leave Safe Space'), button('help', 'Request moderator assistance'), button('lock', 'Lock thread')),
@@ -97,6 +97,43 @@ export class SafeSpace {
     this.db = db;
     this.busy = new Set();
     this.pickers = new Map();
+  }
+
+  async staffChannel(guild, c, id) {
+    check(![c.panel, c.parent, c.notices].includes(id), 'Choose a separate staff-only channel.');
+    const ch = await guild.channels.fetch(id, { force: true });
+    check(ch?.guildId === guild.id && ch.type === ChannelType.GuildText, 'Choose a staff-only text channel here.');
+    const roles = await guild.roles.fetch();
+    const me = await guild.members.fetchMe({ force: true });
+    const mods = c.moderator.split(',');
+    check(ch.permissionOverwrites.cache.get(guild.id)?.deny.has(P.ViewChannel), 'Set View Channel to Deny for @everyone in the staff channel.');
+    for (const entry of ch.permissionOverwrites.cache.values()) {
+      if (!entry.allow.has(P.ViewChannel)) continue;
+      if (entry.type === 1) {
+        check(entry.id === me.id, 'Use moderator roles instead of individual staff channel access grants.');
+        continue;
+      }
+      const role = roles.get(entry.id);
+      check(mods.includes(entry.id) || role?.permissions.has(P.Administrator) || role?.tags?.botId === me.id,
+        'Only configured moderator roles and Marvin should have View Channel here. Check <@&' + entry.id + '>.');
+    }
+    check(mods.some(key => roles.has(key) && can(ch, roles.get(key), ...read)), 'Give a configured moderator role access to read this channel.');
+    check(can(ch, me, P.ViewChannel, P.SendMessages), 'Marvin needs View Channel and Send Messages here.');
+    return ch;
+  }
+
+  async alertStaff(guild, c) {
+    const dest = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(c.guild);
+    if (!dest) return 'Staff must check the queue; alerts are off.';
+    try {
+      const ch = await this.staffChannel(guild, c, dest.channel);
+      await ch.send({ content: '🛡️ **Safe Space** · A request is waiting for a moderator.',
+        components: [row(button('staffQueue', 'Open Moderator Queue', 1))], allowedMentions: quiet });
+      return 'An alert was posted in the staff channel.';
+    } catch {
+      console.warn('Safe Space alert failed; check staff channel permissions for guild', c.guild);
+      return 'Staff alert not confirmed. Your request is still in the queue.';
+    }
   }
 
   async restoreDesks(client) {
@@ -197,11 +234,24 @@ export class SafeSpace {
         const reply = content => i.editReply({ content, allowedMentions: quiet });
         if (i.commandName === 'safe-space-admin') {
           check(actor.permissions.has(P.Administrator), 'Only administrators can configure Safe Space.');
+          if (i.options.getSubcommand() === 'alerts') {
+            check(config, 'Run Safe Space setup first.');
+            const channel = i.options.getChannel('channel');
+            if (!channel) {
+              this.db.prepare('DELETE FROM safe_alerts WHERE guild=?').run(guild);
+              return await reply('Staff alerts disabled. The private moderator queue remains active.');
+            }
+            await this.staffChannel(i.guild, config, channel.id);
+            this.db.prepare('INSERT OR REPLACE INTO safe_alerts VALUES (?,?)').run(guild, channel.id);
+            return await reply('New moderator requests will alert <#' + channel.id + '> without names or request details.');
+          }
           if (i.options.getSubcommand() === 'moderators') {
             check(config, 'Run Safe Space setup first.');
             const roles = [1,2,3,4].map(n => i.options.getRole('role' + n)?.id).filter(Boolean);
             const moderator = roles.join(',');
             await validate(i.guild, { ...config, moderator });
+            const alert = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(guild);
+            if (alert) await this.staffChannel(i.guild, { ...config, moderator }, alert.channel);
             this.db.prepare('UPDATE safe_config SET moderator=? WHERE guild=?').run(moderator, guild);
             return await reply('Safe Space moderator roles: ' + roles.map(id => '<@&' + id + '>').join(', '));
           }
@@ -234,6 +284,14 @@ export class SafeSpace {
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
         const mod = config.moderator.split(',').some(role => has(actor, role));
+        if (action === 'staffQueue') {
+          check(mod && this.db.prepare('SELECT 1 FROM safe_alerts WHERE guild=? AND channel=?').get(guild, i.channelId),
+            'Only configured moderators can open this queue from the current staff channel.');
+          const menu = this.queueMenu(guild);
+          const count = this.db.prepare('SELECT COUNT(*) AS n ' + waiting).get(guild).n;
+          return await i.editReply({ content: count ? 'Moderator Queue (' + count + ') · Oldest 20 first' : 'No requests are waiting.',
+            components: count ? [menu] : [] });
+        }
         if (action === 'desk' && id === 'tools') {
           check(i.channelId === config.notices && this.db.prepare('SELECT 1 FROM safe_desk WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id),
             'Use the current pinned Listener settings.');
@@ -380,9 +438,10 @@ export class SafeSpace {
           return await reply('One additional Listener may join and see earlier messages.');
         }
         if (action === 'help') {
-          check(people.includes(user), 'Only a Listener who joined this space can use this button. You can contact staff directly.');
+          check(owner || people.includes(user), 'Only the requester or a joined Listener can ask for help here.');
+          if (j.assistance || j.preference === 'mods') return await reply('A moderator request is already waiting for this space.');
           this.update(j, 'assistance=1');
-          return await reply('Added to the moderator queue. Moderators must check the queue; this is not an emergency service.');
+          return await reply('Added to the moderator queue. ' + await this.alertStaff(i.guild, config) + ' This is not an emergency service.');
         }
         if (action === 'remove') {
           check(owner || mod, 'Only the requester or a moderator can remove a Listener.');
@@ -510,7 +569,7 @@ export class SafeSpace {
       throw new SafeError('Could not invite or notify the selected people. Check permissions or closed DMs and try again. The empty space was archived.');
     }
     return i.editReply('Your private space: ' + thread.url + (pref === 'mods'
-      ? ' — added to the private moderator queue. Staff must check the queue; no automatic alert was sent.'
+      ? ' — added to the private moderator queue. ' + await this.alertStaff(i.guild, c)
       : ' — please wait for someone to join.'));
   }
 }
