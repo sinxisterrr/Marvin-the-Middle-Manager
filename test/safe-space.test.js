@@ -28,7 +28,7 @@ function fixture(t) {
   channels.set('thread', thread);
   const guild = { id: 'g', roles: { fetch: async () => roles }, channels: { fetch: async id => channels.get(id) },
     members: { fetchMe: async () => ({ id: 'bot' }), fetch: async ({ user }) => ({
-      id: user, user: { bot: false }, roles: { cache: new Set(user === 'outsider' ? [] : ['listener']) },
+      id: user, guild, user: { bot: false }, roles: { cache: new Set(user === 'outsider' ? [] : user === 'owner' ? ['access'] : ['listener']) },
     }) } };
   const interaction = (id, action = 'join:abc:0') => ({
     guild, guildId: 'g', user: { id }, inGuild: () => true, channelId: action.startsWith('join') ? 'notices' : 'thread',
@@ -81,6 +81,53 @@ test('notice warning identifies the visible role and channel', async t => {
   notices.permissionsFor = who => who.id === 'access' ? { has: () => true } : original(who);
   await assert.rejects(validate(guild, { access: 'access', listener: 'listener', moderator: 'mod',
     panel: 'panel', parent: 'parent', notices: 'notices' }), /<@&access> can view <#notices>/);
+});
+
+test('desk survives restart, checks role and requires owner opt-in', async t => {
+  const { safe, interaction, added } = fixture(t);
+  const { guild } = interaction('sin');
+  guild.ownerId = 'sin';
+  const desk = await guild.channels.fetch('notices');
+  let sends = 0;
+  const msg = { id: 'settings', pin: async () => { msg.pinned = true; } };
+  desk.send = async () => { sends++; return msg; };
+  desk.messages = { fetch: async () => msg };
+  const client = { guilds: { cache: new Map([['g', guild]]) } };
+  await safe.restoreDesks(client);
+  await safe.restoreDesks(client);
+  assert.equal(sends, 1);
+  assert.equal(msg.pinned, true);
+  const click = async (action, user = 'sin') => {
+    const i = interaction(user, 'desk:' + action);
+    i.channelId = 'notices';
+    i.message = msg;
+    await safe.handle(i);
+    return i.result.content;
+  };
+  assert.match(await click('on','outsider'), /Listener role/);
+  const parent = await guild.channels.fetch('parent');
+  const original = parent.permissionsFor;
+  parent.permissionsFor = who => who.id === 'sin' ? { has: () => true } : original(who);
+  await safe.handle(interaction('sin'));
+  assert.equal(added.length, 0);
+  await click('on');
+  assert.match(await click('status'), /available for new/);
+  await click('off');
+  assert.match(await click('status'), /unavailable/);
+  await click('on');
+  await safe.handle(interaction('sin'));
+  assert.deepEqual(added, ['sin']);
+});
+
+test('pending invitation is explained without replacing it', async t => {
+  const { safe, interaction } = fixture(t);
+  const before = safe.get('abc');
+  for (const action of ['another','remove']) {
+    const i = interaction('owner', action);
+    await safe.handle(i);
+    assert.match(i.result.content, /already waiting/);
+    assert.deepEqual(safe.get('abc'), before);
+  }
 });
 
 test('one acceptance per consent, including replay after restart', async t => {

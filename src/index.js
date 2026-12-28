@@ -19,6 +19,7 @@ const safe = new SafeSpace(client, db);
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Ready as ${ready.user.tag}`);
+  void safe.restoreDesks(ready).catch(() => console.warn('Could not restore Listener settings.'));
   if (!passportRoleTracking) console.warn('Passport automatic role tracking is off. Set PASSPORT_ROLE_TRACKING=true after enabling Server Members Intent.');
   await movieNight.tick();
   await manager.tick();
