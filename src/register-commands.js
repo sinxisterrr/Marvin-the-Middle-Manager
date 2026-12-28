@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { REST, Routes } from 'discord.js';
-import { commands } from './commands.js';
+import { registeredCommands as commands } from './commands.js';
 
 if (!process.env.DISCORD_TOKEN || !process.env.DISCORD_CLIENT_ID) throw new Error('Set DISCORD_TOKEN and DISCORD_CLIENT_ID.');
 const rest = new REST().setToken(process.env.DISCORD_TOKEN);

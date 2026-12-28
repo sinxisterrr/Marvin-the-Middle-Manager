@@ -154,7 +154,7 @@ export class Manager {
 
   baseDraft(interaction) {
     const timezone = this.getTimezone(interaction.guildId);
-    if (!timezone) throw new Error('Run `/manager setup` once so Marvin knows your local timezone.');
+    if (!timezone) throw new Error('Run `/marvin` → Scheduling → Timezone once so Marvin knows your local timezone.');
     const runAt = parseScheduledTime(interaction.options.getString('when', true), timezone);
     const recurrence = interaction.options.getString('recurring') ?? null;
     return {
@@ -281,7 +281,7 @@ export class Manager {
       const repeat = job.recurrence ? ` · 🔁 ${job.recurrence}` : '';
       return `**#${job.id}** · ${job.type} · <#${job.channel_id}> · <t:${timestamp}:F> · ${job.status}${repeat}`;
     });
-    return interaction.reply({ content: `📋 **Upcoming work**\n${lines.join('\n')}\n\nUse \`/manager show id:<number>\` to inspect the complete scheduled content.`, ephemeral: true });
+    return interaction.reply({ content: `📋 **Upcoming work**\n${lines.join('\n')}\n\nUse **Inspect job** in Scheduling to view the complete scheduled content.`, ephemeral: true });
   }
 
   async show(interaction) {

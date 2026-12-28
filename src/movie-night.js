@@ -94,6 +94,21 @@ export class MovieNight {
     return interaction.reply(`*<@${interaction.user.id}> discreetly slides Marvin a well-earned treat.*\n\n${response}`);
   }
 
+  async weekly(i) {
+    const [, action, cycle] = i.customId.split(':');
+    try {
+      if (action === 'status') return await this.status(i);
+      if (String(this.activeCycle(i.guildId)?.id) !== cycle) throw new Error('That movie night has ended. Check the latest weekly post.');
+      if (action === 'suggest') return await i.showModal({
+        title: 'Suggest a movie', custom_id: 'cinema:submit:' + cycle,
+        components: [{ type: 18, label: 'Movie title', component: { type: 4, custom_id: 'title', style: 1, max_length: 100, required: true } }],
+      });
+      if (action === 'submit') return await this.suggest(i, i.fields.getTextInputValue('title'));
+    } catch (error) {
+      return i.reply({ content: error.message, ephemeral: true });
+    }
+  }
+
   async handleComponent(interaction) {
     if (interaction.isButton() && interaction.customId === 'movie-role-join') return this.setRole(interaction, true);
     if (interaction.isButton() && interaction.customId === 'movie-role-leave') return this.setRole(interaction, false);
@@ -202,29 +217,30 @@ export class MovieNight {
   async setPaused(interaction, paused) {
     if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) throw new Error('You need Manage Server to do that.');
     const result = this.db.prepare('UPDATE guild_config SET paused = ? WHERE guild_id = ?').run(paused ? 1 : 0, interaction.guildId);
-    if (!result.changes) throw new Error('Run `/movie setup` first.');
+    if (!result.changes) throw new Error('Run `/marvin` → Movie night → Movie settings first.');
     return interaction.reply({ content: paused ? 'Movie-night automation is paused.' : 'Movie-night automation is awake again.', ephemeral: true });
   }
 
-  async suggest(interaction) {
+  async suggest(interaction, input) {
     const config = this.config(interaction.guildId);
-    if (!config) throw new Error('An admin needs to run `/movie setup` first.');
+    if (!config) throw new Error('An admin needs to run `/marvin` → Movie night → Movie settings first.');
     if (config.paused) throw new Error('Movie night is paused.');
     const cycle = this.ensureCycle(config);
     if (cycle.phase !== 'nominations') throw new Error(`Nominations aren’t open right now. ${PHASE_COPY[cycle.phase]}`);
     if (this.nominations(cycle.id).length >= 25) throw new Error('This week’s ballot is full at 25 movies.');
-    const title = interaction.options.getString('title', true).trim().replace(/\s+/g, ' ');
+    const title = (input ?? interaction.options.getString('title', true)).trim().replace(/\s+/g, ' ');
+    if (!title || title.length > 100) throw new Error('Enter a movie title up to 100 characters.');
     try { this.db.prepare('INSERT INTO nominations (cycle_id, title, user_id) VALUES (?, ?, ?)').run(cycle.id, title, interaction.user.id); }
     catch (error) {
       if (String(error).includes('cycle_id, title')) throw new Error('That movie has already been nominated.');
       throw error;
     }
-    return interaction.reply({ content: `🎬 **${title}** is on the ballot!`, ephemeral: false });
+    return interaction.reply({ content: `🎬 **${title}** is on the ballot!`, ephemeral: false, allowedMentions: { parse: [] } });
   }
 
   async status(interaction) {
     const config = this.config(interaction.guildId);
-    if (!config) throw new Error('An admin needs to run `/movie setup` first.');
+    if (!config) throw new Error('An admin needs to run `/marvin` → Movie night → Movie settings first.');
     const cycle = this.ensureCycle(config);
     const movies = this.nominations(cycle.id);
     const when = `<t:${Math.floor(DateTime.fromISO(cycle.event_at).toSeconds())}:F>`;
@@ -262,7 +278,11 @@ export class MovieNight {
     const channel = await this.client.channels.fetch(config.channel_id);
     if (!channel?.isTextBased()) throw new Error('Configured channel is unavailable.');
     if (next === 'nominations') {
-      await channel.send(`${this.ping(config)}🎬 **Nominations are open!** Use \`/movie suggest\` to nominate one movie. Voting opens in three days.`);
+      await channel.send({ content: this.ping(config) + '🎬 **Nominations are open!** What should we watch this week?',
+        components: [{ type: 1, components: [
+          { type: 2, custom_id: 'cinema:suggest:' + cycle.id, label: '🎬 Suggest a movie', style: 1 },
+          { type: 2, custom_id: 'cinema:status', label: '🍿 Status', style: 2 },
+        ] }] });
     } else if (next === 'voting') {
       const nominations = this.nominations(cycle.id);
       if (nominations.length) {

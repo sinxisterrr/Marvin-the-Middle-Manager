@@ -262,7 +262,7 @@ export class SafeSpace {
         if (i.commandName === 'safe-space-admin') {
           check(actor.permissions.has(P.Administrator), 'Only administrators can configure Safe Space.');
           if (i.options.getSubcommand() === 'alerts') {
-            check(config, 'Run Safe Space setup first.');
+            check(config, 'Open /marvin → Safe Space → Full setup first.');
             const channel = i.options.getChannel('channel');
             if (!channel) {
               this.db.prepare('DELETE FROM safe_alerts WHERE guild=?').run(guild);
@@ -272,12 +272,12 @@ export class SafeSpace {
             await this.staffChannel(i.guild, config, channel.id);
             this.db.prepare('INSERT OR REPLACE INTO safe_alerts VALUES (?,?)').run(guild, channel.id);
             try { await this.pinStaff(i.guild, config); } catch {
-              return await reply('Staff alerts enabled. Check Pin Messages and Embed Links here, then run alerts again to restore the settings pin.');
+              return await reply('Staff alerts enabled. Check Pin Messages and Embed Links here, then open Staff alerts again to restore the settings pin.');
             }
             return await reply('New moderator requests will alert <#' + channel.id + '> without names or request details.');
           }
           if (i.options.getSubcommand() === 'moderators') {
-            check(config, 'Run Safe Space setup first.');
+            check(config, 'Open /marvin → Safe Space → Full setup first.');
             const roles = [1,2,3,4].map(n => i.options.getRole('role' + n)?.id).filter(Boolean);
             const moderator = roles.join(',');
             await validate(i.guild, { ...config, moderator });

@@ -4,7 +4,7 @@
 
 Run one Marvin instance per database. Register commands with `npm run register`. Test in a staging guild before handling sensitive topics. Create three separate ordinary text channels and three distinct roles. Give Marvin View Channel, Read Message History and Send Messages in each, plus Create Private Threads, Manage Threads and Send Messages in Threads on the parent. Give all three roles view/history and thread sending on the parent; deny ordinary posting and thread creation there. Give the access role panel view/history. Hide notices from everyone except Marvin, Listeners and moderators using role overwrites. Only trusted moderators and Marvin should have Manage Threads there on the parent. Administrators bypass restrictions. Audit combined roles, other bots, webhooks, integrations and overrides after permission changes; removing a role does not revoke existing Discord memberships.
 
-An administrator runs `/safe-space-admin setup` with access, listener, moderator, parent, notices and panel. Close active spaces before reconfiguration. Listeners opt in with `/safe-space availability available:true`; false stops new claims and targeted DMs without removing existing membership. Open notices are readable even off duty. Specific requests use a DM and `/safe-space accept id` inside the originating server. Moderators must monitor My Tools → Moderator Queue or `/safe-space queue` (first 20 outstanding items). Requesters and joined Listeners can ask for moderator help. Use `/safe-space-admin alerts channel:#staff` for generic alerts with a private queue button. Deny View Channel to @everyone and allow only configured moderator roles and Marvin. Omit channel to disable alerts. Check the queue even if delivery fails. Never promise an immediate response. Closed DMs can prevent delivery. Use dedicated, non-privileged Listener accounts. New participants can read previous messages. Removal or leaving cancels outstanding Listener invitations; request another to reopen matching. Lock ends the space like close. If a claim is interrupted, inspect membership and remove the reserved Listener or close before retrying. For manually deleted threads, staff must reconcile the database before reconfiguration.
+An administrator runs `/marvin` → Safe Space → Full setup with access, listener, moderator, parent, notices and panel. Close active spaces before reconfiguration. Listeners opt in with `/safe-space availability available:true`; false stops new claims and targeted DMs without removing existing membership. Open notices are readable even off duty. Specific requests use a DM and `/safe-space accept id` inside the originating server. Moderators must monitor My Tools → Moderator Queue or `/safe-space queue` (first 20 outstanding items). Requesters and joined Listeners can ask for moderator help. Use `/marvin` → Safe Space → Staff alerts for generic alerts with a private queue button. Deny View Channel to @everyone and allow only configured moderator roles and Marvin. Omit channel to disable alerts. Check the queue even if delivery fails. Never promise an immediate response. Closed DMs can prevent delivery. Use dedicated, non-privileged Listener accounts. New participants can read previous messages. Removal or leaving cancels outstanding Listener invitations; request another to reopen matching. Lock ends the space like close. If a claim is interrupted, inspect membership and remove the reserved Listener or close before retrying. For manually deleted threads, staff must reconcile the database before reconfiguration.
 
 SQLite keeps guild settings and volunteer opt-ins until changed, and one active space per requester per guild. Pending support categories, preset warning labels and targeted IDs route matching until acceptance or cancellation. Notice IDs and consent generations prevent stale joins. Assistance flags last until handled or closed. Closure clears participants and routing data; request ID, guild, requester, thread, status and dates remain until staff purge the record. Secure the database and backups. Discord retains DMs, notices if cleanup fails, and archived conversations independently. Marvin does not read, log or forward conversation text. Verify with separate ordinary accounts, not administrator accounts: check private visibility, invitation restrictions, concurrent claims, removal, restart and archived access.
 
@@ -41,7 +41,7 @@ Requirements: Node.js 22.5 or newer (the bot uses Node's built-in SQLite module)
    pnpm start
    ```
 
-5. In Discord, run `/movie-admin setup`. Choose the channel, IANA timezone, weekly day and local time, watch location, and optional notification role.
+5. In Discord, run `/marvin` → Movie night → Movie settings. Choose the channel, IANA timezone, weekly day and local time, watch location, and optional notification role.
 
 When a notification role is selected, setup creates a pinned welcome post explaining the weekly flow, with explicit **Join Movie Night** and **Leave Movie Night** buttons. The bot only manages the configured role and refuses to operate if that role is above its own role.
 
@@ -52,20 +52,20 @@ For development, `DISCORD_GUILD_ID` registers commands immediately in that serve
 - `/pet` — give Marvin a head pat and receive a completely professional response.
 - `/treat` — compensate Marvin for his expanding portfolio of responsibilities.
 - `/passport volume?` — privately render your current passport or a completed volume. It never accepts another member.
-- `/passport-admin event-add role name stamp backfill?` — register or update an event role and its stamp artwork; existing role holders are backfilled by default.
-- `/passport-admin event-list` — list active and retired event stamps.
-- `/passport-admin event-remove role` — stop new awards without deleting anyone's permanent stamp.
-- `/passport-admin grant member role` — manually award a registered stamp for testing or corrections.
+- `/marvin` → Passport office → Register event — register or update an event role and its stamp artwork; existing role holders are backfilled by default.
+- `/marvin` → Passport office → Events — list active and retired event stamps.
+- `/marvin` → Passport office → Retire event — stop new awards without deleting anyone's permanent stamp.
+- `/marvin` → Passport office → Grant stamp — manually award a registered stamp for testing or corrections.
 - `/movie suggest title` — nominate a movie during the nomination window. Members may suggest multiple distinct movies until the 25-title ballot is full.
 - `/movie status` — privately show the phase, date, and nominations.
-- `/movie-admin setup` — configure or update the automatic schedule.
-- `/movie-admin pause` and `/movie-admin resume` — emergency controls.
-- `/manager setup timezone` — set the local timezone used by friendly dates such as `Nov 6 2026 9am`.
-- `/manager announce channel when recurring? role?` — open a multiline editor and schedule the exact Markdown body.
-- `/manager poll channel when duration recurring? multiple? role?` — schedule a native poll with 2–10 answers.
-- `/manager forum channel when recurring? role? attachment-1? attachment-2? attachment-3? attachment-4?` — schedule a forum post with a title, exact Markdown, existing tags, and persistent attachments.
-- `/manager list`, `/manager show id`, and `/manager cancel id` — list, privately preview, or cancel pending work.
-- `/manager response-add kind`, `/manager response-list kind?`, and `/manager response-remove id` — manage custom `/pet` and `/treat` responses.
+- `/marvin` → Movie night → Movie settings — configure or update the automatic schedule.
+- `/marvin` → Movie night → Pause and `/marvin` → Movie night → Resume — emergency controls.
+- `/marvin` → Scheduling → Timezone — set the local timezone used by friendly dates such as `Nov 6 2026 9am`.
+- `/marvin` → Scheduling → Announcement — open a multiline editor and schedule the exact Markdown body.
+- `/marvin` → Scheduling → Poll — schedule a native poll with 2–10 answers.
+- `/marvin` → Scheduling → Forum post — schedule a forum post with a title, exact Markdown, existing tags, and persistent attachments.
+- `/marvin` → Scheduling → Upcoming, `/marvin` → Scheduling → Inspect job, and `/marvin` → Scheduling → Cancel job — list, privately preview, or cancel pending work.
+- `/marvin` → Scheduling → Teach Marvin, `/marvin` → Scheduling → Responses, and `/marvin` → Scheduling → Remove response — manage custom `/pet` and `/treat` responses.
 
 For decorated polls, enter one answer per line. Put an emoji before a pipe when desired:
 
@@ -77,7 +77,7 @@ For decorated polls, enter one answer per line. Put an emoji before a pipe when 
 
 Announcements are stored and posted character-for-character, including line breaks and Discord Markdown. Announcements, polls, and forum posts support up to five optional role selectors (`role`, `role-2` through `role-5`). Selected roles are deduplicated and mentioned on the first line; only explicitly selected roles can be pinged. Discord's 2,000-character message limit still applies.
 
-Announcements, polls, and forum posts can optionally repeat daily, weekly, monthly, or annually. Recurrence follows the configured managerial timezone and preserves the intended local clock time. Monthly and annual schedules use the last valid day when their anchor date does not exist (for example, January 31 becomes February 28 or 29, then returns to March 31). `/manager list` and `/manager show` identify recurring work; `/manager cancel` ends the entire series. After downtime, Marvin posts a due recurring job once and advances it to the next future occurrence rather than flooding every missed interval.
+Announcements, polls, and forum posts can optionally repeat daily, weekly, monthly, or annually. Recurrence follows the configured managerial timezone and preserves the intended local clock time. Monthly and annual schedules use the last valid day when their anchor date does not exist (for example, January 31 becomes February 28 or 29, then returns to March 31). `/marvin` → Scheduling → Upcoming and `/marvin` → Scheduling → Inspect job identify recurring work; `/marvin` → Scheduling → Cancel job ends the entire series. After downtime, Marvin posts a due recurring job once and advances it to the next future occurrence rather than flooding every missed interval.
 
 Forum scheduling opens a modal for the post title, comma-separated existing tag names, and exact opening-post Markdown. Selected attachments are copied immediately into `manager-attachments` beside the SQLite database and survive redeployments through the same persistent volume. One-off attachments are deleted after a successful post; recurring attachments remain until the series is cancelled. The first image becomes Discord's forum/gallery cover. Each scheduled attachment is limited to 20 MB.
 

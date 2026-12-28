@@ -5,6 +5,7 @@ import { MovieNight } from './movie-night.js';
 import { Manager } from './manager.js';
 import { Passport } from './passport.js';
 import { SafeSpace } from './safe-space.js';
+import { Office } from './office.js';
 
 if (!process.env.DISCORD_TOKEN) throw new Error('Set DISCORD_TOKEN in .env.');
 const db = openDatabase(process.env.DATABASE_PATH ?? './data/movie-night.sqlite');
@@ -16,6 +17,7 @@ const movieNight = new MovieNight(client, db);
 const manager = new Manager(client, db);
 const passport = new Passport(client, db);
 const safe = new SafeSpace(client, db);
+const office = new Office(db, { manager, 'movie-admin': movieNight, 'passport-admin': passport, 'safe-space-admin': safe });
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Ready as ${ready.user.tag}`);
@@ -28,7 +30,9 @@ client.once(Events.ClientReady, async (ready) => {
 });
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    if (interaction.commandName === 'safe-space' || interaction.commandName === 'safe-space-admin' ||
+    if (interaction.commandName === 'marvin' || interaction.customId?.startsWith('office:')) await office.handle(interaction);
+    else if (interaction.customId?.startsWith('cinema:')) await movieNight.weekly(interaction);
+    else if (interaction.commandName === 'safe-space' || interaction.commandName === 'safe-space-admin' ||
       interaction.customId?.startsWith('safe:')) await safe.handle(interaction);
     else if (interaction.isChatInputCommand() && interaction.commandName === 'manager') await manager.handle(interaction);
     else if (interaction.isChatInputCommand() && ['passport', 'passport-admin'].includes(interaction.commandName)) await passport.handle(interaction);

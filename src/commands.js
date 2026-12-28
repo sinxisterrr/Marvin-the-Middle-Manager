@@ -1,6 +1,8 @@
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 
 export const commands = [
+  new SlashCommandBuilder().setName('marvin').setDescription('Open Marvin’s private management office')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('safe-space').setDescription('Safe Space volunteer and moderation controls')
     .addSubcommand(s => s.setName('availability').setDescription('Set your Listener availability')
       .addBooleanOption(o => o.setName('available').setDescription('Accept new requests').setRequired(true)))
@@ -132,6 +134,9 @@ export const commands = [
     .addSubcommand((s) => s.setName('response-remove').setDescription('Remove a custom Marvin /pet response')
       .addIntegerOption((o) => o.setName('id').setDescription('Response ID from /manager response-list').setRequired(true).setMinValue(1))),
 ].map((command) => command.toJSON());
+
+// Admin schemas still drive the office forms, but no longer clutter the slash menu.
+export const registeredCommands = commands.filter(c => c.name !== 'manager' && !c.name.endsWith('-admin'));
 
 function recurrenceOption(option) {
   return option.setName('recurring').setDescription('Optional repeating schedule')
