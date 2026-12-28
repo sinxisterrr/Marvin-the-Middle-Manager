@@ -4,6 +4,7 @@ import { openDatabase } from './database.js';
 import { MovieNight } from './movie-night.js';
 import { Manager } from './manager.js';
 import { Passport } from './passport.js';
+import { SafeSpace } from './safe-space.js';
 
 if (!process.env.DISCORD_TOKEN) throw new Error('Set DISCORD_TOKEN in .env.');
 const db = openDatabase(process.env.DATABASE_PATH ?? './data/movie-night.sqlite');
@@ -14,6 +15,7 @@ const client = new Client({ intents });
 const movieNight = new MovieNight(client, db);
 const manager = new Manager(client, db);
 const passport = new Passport(client, db);
+const safe = new SafeSpace(client, db);
 
 client.once(Events.ClientReady, async (ready) => {
   console.log(`Ready as ${ready.user.tag}`);
@@ -25,7 +27,9 @@ client.once(Events.ClientReady, async (ready) => {
 });
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    if (interaction.isChatInputCommand() && interaction.commandName === 'manager') await manager.handle(interaction);
+    if (interaction.commandName === 'safe-space' || interaction.commandName === 'safe-space-admin' ||
+      interaction.customId?.startsWith('safe:')) await safe.handle(interaction);
+    else if (interaction.isChatInputCommand() && interaction.commandName === 'manager') await manager.handle(interaction);
     else if (interaction.isChatInputCommand() && ['passport', 'passport-admin'].includes(interaction.commandName)) await passport.handle(interaction);
     else if (interaction.isModalSubmit() && interaction.customId.startsWith('manager:')) await manager.handleModal(interaction);
     else if (interaction.isChatInputCommand()) await movieNight.handle(interaction);

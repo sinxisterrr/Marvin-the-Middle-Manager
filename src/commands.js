@@ -1,6 +1,22 @@
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 
 export const commands = [
+  new SlashCommandBuilder().setName('safe-space').setDescription('Safe Space volunteer and moderation controls')
+    .addSubcommand(s => s.setName('availability').setDescription('Set your Listener availability')
+      .addBooleanOption(o => o.setName('available').setDescription('Accept new requests').setRequired(true)))
+    .addSubcommand(s => s.setName('accept').setDescription('Accept a specific invitation from your DMs')
+      .addStringOption(o => o.setName('id').setDescription('Request ID from Marvin').setRequired(true)))
+    .addSubcommand(s => s.setName('queue').setDescription('Private moderator requests and assistance')),
+  new SlashCommandBuilder().setName('safe-space-admin').setDescription('Configure and publish Safe Space')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(s => {
+      s.setName('setup').setDescription('Validate channels and publish the request panel');
+      for (const name of ['access', 'listener', 'moderator'])
+        s.addRoleOption(o => o.setName(name).setDescription(name + ' role').setRequired(true));
+      for (const name of ['parent', 'notices', 'panel'])
+        s.addChannelOption(o => o.setName(name).setDescription(name + ' text channel').addChannelTypes(ChannelType.GuildText).setRequired(true));
+      return s.addChannelOption(o => o.setName('community').setDescription('Optional shared discussion channel for the second button').addChannelTypes(ChannelType.GuildText));
+    }),
   new SlashCommandBuilder()
     .setName('pet')
     .setDescription('Give Marvin the Movie Bot a head pat'),

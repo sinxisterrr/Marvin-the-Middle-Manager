@@ -9,6 +9,20 @@ export function openDatabase(filename) {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS safe_config (
+      guild TEXT PRIMARY KEY, access TEXT, listener TEXT, moderator TEXT,
+      parent TEXT, notices TEXT, panel TEXT, message TEXT
+    );
+    CREATE TABLE IF NOT EXISTS safe_available (
+      guild TEXT, user TEXT, PRIMARY KEY(guild,user)
+    );
+    CREATE TABLE IF NOT EXISTS safe_requests (
+      id TEXT PRIMARY KEY, guild TEXT NOT NULL, thread TEXT UNIQUE, requester TEXT NOT NULL,
+      status TEXT NOT NULL, created TEXT NOT NULL, closed TEXT,
+      participants TEXT NOT NULL DEFAULT '[]', preference TEXT, support TEXT, warning TEXT,
+      notice TEXT, assistance INTEGER DEFAULT 0, generation INTEGER DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS safe_open ON safe_requests(guild, requester) WHERE closed IS NULL;
     CREATE TABLE IF NOT EXISTS guild_config (
       guild_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, timezone TEXT NOT NULL,
       event_weekday INTEGER NOT NULL, event_time TEXT NOT NULL, location TEXT NOT NULL,
