@@ -68,7 +68,7 @@ export async function validate(g, c) {
     check(ids.slice(1).includes(role.id) || !can(notices, role, P.ViewChannel),
       'Hide notices from @everyone and all roles except Listeners and moderators.');
     check(role.id === c.moderator || !can(parent, role, P.ManageThreads),
-      'Remove Manage Threads on the parent from non-moderator roles.');
+      'Manage Threads detected for <@&' + role.id + '> (' + role.id + ') in <#' + parent.id + '>. Check channel overrides and inherited server permissions. Do not remove Administrator.');
   }
   for (const overwrite of notices.permissionOverwrites.cache.values())
     check(overwrite.type !== 1 || overwrite.id === me.id || !overwrite.allow.has(P.ViewChannel), // role grants checked above
