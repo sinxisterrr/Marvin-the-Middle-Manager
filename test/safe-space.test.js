@@ -178,6 +178,35 @@ test('notice warning identifies the visible role and channel', async t => {
     panel: 'panel', parent: 'parent', notices: 'notices' }), /<@&access> can view <#notices>/);
 });
 
+test('private desk tools restrict open spaces and every page to current moderator roles', async t => {
+  const { db, interaction, safe } = fixture(t);
+  db.exec("INSERT INTO safe_desk VALUES ('g','notices','settings'); UPDATE safe_config SET moderator='other,mod'");
+  const guild = interaction('a').guild;
+  let role = 'listener';
+  guild.members.fetch = async () => ({ user: { bot: false }, roles: { cache: new Set([role]) } });
+  const click = async action => {
+    const i = interaction('a', action);
+    i.channelId = 'notices';
+    i.message.id = 'settings';
+    await safe.handle(i);
+    assert.equal(i.deferred, true);
+    return i.result;
+  };
+  assert.deepEqual((await click('desk:tools')).components, []);
+  assert.match((await click('spaces:0')).content, /Only configured/);
+  role = 'mod';
+  assert.equal((await click('desk:tools')).components[0].components[0].label, 'Open spaces');
+  assert.match((await click('spaces:0')).content, /channels\/g\/thread/);
+  const insert = db.prepare("INSERT INTO safe_requests (id,guild,thread,requester,status,created) VALUES (?,?,?,?,?,?)");
+  for (let n = 0; n < 12; n++) insert.run('s'+n,'g','t'+n,'u'+n,'open','now');
+  insert.run('hidden','g','closed','x','closed','now');
+  insert.run('foreign','other','foreign','y','open','now');
+  assert.match((await click('spaces:0')).content, /Open spaces · 13/);
+  assert.match((await click('spaces:1')).content, /Page 2 of 2/);
+  role = 'listener';
+  assert.match((await click('spaces:1')).content, /Only configured/);
+});
+
 test('desk survives restart, checks role and requires owner opt-in', async t => {
   const { safe, interaction, added } = fixture(t);
   const { guild } = interaction('sin');

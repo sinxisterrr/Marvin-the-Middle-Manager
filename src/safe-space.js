@@ -124,13 +124,16 @@ export class SafeSpace {
       try { msg = await desk.messages.fetch({ message: old.message, force: true }); }
       catch (error) { if (error.code !== 10008) throw error; }
     }
-    if (!msg) {
-      msg = await desk.send({
+    const settings = {
         content: '## 💜 Listener settings\nChoose **Available** to accept new requests, then press **Join Request** on a notice when you’re ready. **Unavailable** pauses new requests without leaving current spaces. Your status reply is private.',
-        components: [row(button('desk:on', 'Available', 3), button('desk:off', 'Unavailable'), button('desk:status', 'My status'))],
+        components: [row(button('desk:on', 'Available', 3), button('desk:off', 'Unavailable'), button('desk:status', 'My status'), button('desk:tools', 'My tools', 1))],
         allowedMentions: quiet,
-      });
+    };
+    if (!msg) {
+      msg = await desk.send(settings);
       this.db.prepare('INSERT OR REPLACE INTO safe_desk VALUES (?,?,?)').run(c.guild, desk.id, msg.id);
+    } else if (msg.edit && !msg.components?.[0]?.components.some(item => item.customId === 'safe:desk:tools')) {
+      await msg.edit(settings);
     }
     if (!msg.pinned) await msg.pin();
   }
@@ -201,6 +204,33 @@ export class SafeSpace {
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
         const mod = config.moderator.split(',').some(role => has(actor, role));
+        if (action === 'desk' && id === 'tools') {
+          check(i.channelId === config.notices && this.db.prepare('SELECT 1 FROM safe_desk WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id),
+            'Use the current pinned Listener settings.');
+          const listener = has(actor, config.listener);
+          check(listener || mod, 'These tools require a Listener or configured moderator role.');
+          const available = listener && this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user);
+          return await i.editReply({
+            content: ['## Your Safe Space tools', listener && (available ? 'Available for new requests.' : 'Unavailable for new requests.'),
+              mod && 'Open spaces lists all current threads. Use /safe-space queue for requests needing moderator attention.'].filter(Boolean).join('\n'),
+            components: mod ? [row(button('spaces:0', 'Open spaces', 1))] : [],
+          });
+        }
+        if (action === 'spaces') {
+          check(mod && i.channelId === config.notices, 'Only configured moderators can view open spaces from the Listener desk.');
+          const spaces = this.db.prepare("SELECT id, thread FROM safe_requests WHERE guild=? AND closed IS NULL AND status IN ('open','joining') ORDER BY created DESC, id").all(guild);
+          const last = Math.max(0, Math.ceil(spaces.length / 12) - 1);
+          const page = Math.min(last, Math.max(0, Number.parseInt(id, 10) || 0));
+          const links = spaces.slice(page * 12, page * 12 + 12).map(s =>
+            '[Space ' + s.id + '](https://discord.com/channels/' + guild + '/' + s.thread + ')');
+          const buttons = [];
+          if (page) buttons.push(button('spaces:' + (page - 1), 'Previous'));
+          buttons.push(button('spaces:' + page, 'Refresh'));
+          if (page < last) buttons.push(button('spaces:' + (page + 1), 'Next'));
+          return await i.editReply({ content: links.length
+            ? ['## Open spaces · ' + spaces.length, ...links, 'Page ' + (page + 1) + ' of ' + (last + 1)].join('\n')
+            : 'No spaces are open right now.', components: [row(...buttons)], allowedMentions: quiet });
+        }
         if (action === 'desk' || (i.commandName === 'safe-space' && i.options.getSubcommand() === 'availability')) {
           check(has(actor, config.listener), 'The Listener role is required.');
           if (action === 'desk') {
