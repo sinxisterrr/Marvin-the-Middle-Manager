@@ -312,6 +312,43 @@ test('requester closes privately and clears routing fields without deleting Disc
   assert.equal(safe.get('abc').status, 'closed');
   assert.equal(safe.get('abc').preference, null);
 });
+test('staff pin defaults silent, persists, and only admins can select which alerts ping moderators', async t => {
+  const { safe, interaction, db } = fixture(t);
+  const guild = interaction('a').guild;
+  db.exec("INSERT INTO safe_alerts VALUES ('g','staff'); UPDATE safe_config SET moderator='mod,admin'");
+  const c = db.prepare('SELECT * FROM safe_config').get();
+  const posts = [];
+  const msg = { id: 'pin', pin: async () => { msg.pinned = true; }, edit: async body => { msg.body = body; } };
+  const staff = { guildId: 'g', type: ChannelType.GuildText, messages: { fetch: async () => msg },
+    permissionOverwrites: { cache: new Map([['g', { deny: { has: () => true }, allow: { has: () => false } }]]) },
+    permissionsFor: () => ({ has: () => true }), send: async body => { posts.push(body); return msg; } };
+  guild.channels.fetch = async () => staff;
+  guild.members.fetch = async ({user}) => ({ user: { bot: false }, roles: { cache: new Set(['mod']) }, permissions: { has: () => user === 'admin' } });
+  await safe.pinStaff(guild, c);
+  await safe.pinStaff(guild, c);
+  assert.equal(posts.length, 1);
+  assert.equal(msg.pinned, true);
+  const set = async (mode, user = 'admin') => {
+    const i = { ...interaction(user,'pings:' + mode), message: msg, channelId: 'staff' };
+    await safe.handle(i);
+    return i.result.content;
+  };
+  const alert = async help => {
+    await new SafeSpace({}, db).alertStaff(guild, c, help);
+    return posts.at(-1).allowedMentions.roles;
+  };
+  assert.match(await set('all','mod'), /Only administrators/);
+  assert.deepEqual(await alert(true), []);
+  assert.match(await set('help'), /Assistance only/);
+  assert.deepEqual(await alert(false), []);
+  assert.deepEqual(await alert(true), ['mod','admin']);
+  assert.match(posts.at(-1).content, /<@&mod> <@&admin>/);
+  await set('all');
+  assert.deepEqual(await alert(false), ['mod','admin']);
+  await set('off');
+  assert.deepEqual(await alert(true), []);
+});
+
 test('requester can alert staff once; queue is restricted and visibility changes stop delivery', async t => {
   const { safe, interaction, db } = fixture(t);
   const help = interaction('owner','help');

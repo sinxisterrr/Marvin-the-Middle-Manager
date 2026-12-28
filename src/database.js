@@ -14,6 +14,7 @@ export function openDatabase(filename) {
       parent TEXT, notices TEXT, panel TEXT, message TEXT
     );
     CREATE TABLE IF NOT EXISTS safe_alerts (guild TEXT PRIMARY KEY, channel TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS safe_ping_panel (guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL, mode TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS safe_desk (
       guild TEXT PRIMARY KEY, channel TEXT NOT NULL, message TEXT NOT NULL
     );

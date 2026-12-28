@@ -3,6 +3,12 @@ import { ChannelType, MessageFlags, PermissionFlagsBits as P } from 'discord.js'
 
 const privateReply = { flags: MessageFlags.Ephemeral };
 const quiet = { parse: [] };
+const pingModes = new Map([['off','Off'], ['help','Assistance only'], ['all','All moderator requests']]);
+function pingPanel(mode) {
+  return { allowedMentions: quiet, embeds: [{ title: '🛡️ Moderator role pings', color: 0x9574bd,
+    description: '**Current setting: ' + pingModes.get(mode) + '**\nStaff alerts always appear here. Administrators choose when to ping the configured moderator roles.\n\n**Assistance only** · Help requested inside a space.\n**All moderator requests** · Also includes new moderator-only spaces.' }],
+    components: [row(...Array.from(pingModes, ([key, label]) => button('pings:' + key, label, key === mode ? 3 : 2)))] };
+}
 const waiting = "FROM safe_requests WHERE guild=? AND closed IS NULL AND status='open' AND (preference='mods' OR assistance=1)";
 const button = (action, label, style = 2) => ({ type: 2, custom_id: 'safe:' + action, label, style });
 const row = (...components) => ({ type: 1, components });
@@ -122,13 +128,33 @@ export class SafeSpace {
     return ch;
   }
 
-  async alertStaff(guild, c) {
+  async pinStaff(guild, c) {
+    const dest = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(c.guild);
+    if (!dest) return;
+    const ch = await this.staffChannel(guild, c, dest.channel);
+    const old = this.db.prepare('SELECT * FROM safe_ping_panel WHERE guild=? AND channel=?').get(c.guild, dest.channel);
+    let msg;
+    if (old) {
+      try { msg = await ch.messages.fetch({ message: old.message, force: true }); }
+      catch (error) { if (error.code !== 10008) throw error; }
+    }
+    if (!msg) {
+      const mode = old?.mode ?? 'off';
+      msg = await ch.send(pingPanel(mode));
+      this.db.prepare('INSERT OR REPLACE INTO safe_ping_panel VALUES (?,?,?,?)').run(c.guild, dest.channel, msg.id, mode);
+    }
+    if (!msg.pinned) await msg.pin();
+  }
+
+  async alertStaff(guild, c, assistance = false) {
     const dest = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(c.guild);
     if (!dest) return 'Staff must check the queue; alerts are off.';
     try {
       const ch = await this.staffChannel(guild, c, dest.channel);
-      await ch.send({ content: '🛡️ **Safe Space** · A request is waiting for a moderator.',
-        components: [row(button('staffQueue', 'Open Moderator Queue', 1))], allowedMentions: quiet });
+      const mode = this.db.prepare('SELECT mode FROM safe_ping_panel WHERE guild=? AND channel=?').get(c.guild, dest.channel)?.mode;
+      const roles = mode === 'all' || (mode === 'help' && assistance) ? c.moderator.split(',') : [];
+      await ch.send({ content: [...roles.map(id => '<@&' + id + '>'), '🛡️ **Safe Space** · A request is waiting for a moderator.'].join(' '),
+        components: [row(button('staffQueue', 'Open Moderator Queue', 1))], allowedMentions: { parse: [], roles } });
       return 'An alert was posted in the staff channel.';
     } catch {
       console.warn('Safe Space alert failed; check staff channel permissions for guild', c.guild);
@@ -139,6 +165,7 @@ export class SafeSpace {
   async restoreDesks(client) {
     for (const c of this.db.prepare('SELECT * FROM safe_config').all()) {
       const guild = client.guilds.cache.get(c.guild);
+      if (guild) await this.pinStaff(guild, c).catch(() => console.warn('Check staff desk pin permissions for guild', c.guild));
       if (guild) await this.pinDesk(guild, c).catch(() => console.warn('Check Listener desk pin permissions for guild', c.guild));
       if (guild) await this.refreshPanel(guild, c).catch(() => console.warn('Could not refresh Safe Space panel for guild', c.guild));
     }
@@ -239,10 +266,14 @@ export class SafeSpace {
             const channel = i.options.getChannel('channel');
             if (!channel) {
               this.db.prepare('DELETE FROM safe_alerts WHERE guild=?').run(guild);
+              this.db.prepare('DELETE FROM safe_ping_panel WHERE guild=?').run(guild);
               return await reply('Staff alerts disabled. The private moderator queue remains active.');
             }
             await this.staffChannel(i.guild, config, channel.id);
             this.db.prepare('INSERT OR REPLACE INTO safe_alerts VALUES (?,?)').run(guild, channel.id);
+            try { await this.pinStaff(i.guild, config); } catch {
+              return await reply('Staff alerts enabled. Check Pin Messages and Embed Links here, then run alerts again to restore the settings pin.');
+            }
             return await reply('New moderator requests will alert <#' + channel.id + '> without names or request details.');
           }
           if (i.options.getSubcommand() === 'moderators') {
@@ -284,6 +315,20 @@ export class SafeSpace {
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
         const mod = config.moderator.split(',').some(role => has(actor, role));
+        if (action === 'pings') {
+          check(actor.permissions?.has(P.Administrator), 'Only administrators can change moderator role pings.');
+          check(pingModes.has(id) && this.db.prepare('SELECT 1 FROM safe_ping_panel p JOIN safe_alerts a USING(guild,channel) WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id),
+            'Use the current staff settings pin.');
+          const ch = await this.staffChannel(i.guild, config, i.channelId);
+          if (id !== 'off') {
+            const me = await i.guild.members.fetchMe({ force: true });
+            check(can(ch, me, P.MentionEveryone) || config.moderator.split(',').every(key => i.guild.roles.cache.get(key)?.mentionable),
+              'Marvin cannot mention all configured roles. Check his mention permission in the staff channel.');
+          }
+          await i.message.edit(pingPanel(id));
+          this.db.prepare('UPDATE safe_ping_panel SET mode=? WHERE guild=?').run(id, guild);
+          return await reply('Moderator role pings: ' + pingModes.get(id) + '.');
+        }
         if (action === 'staffQueue') {
           check(mod && this.db.prepare('SELECT 1 FROM safe_alerts WHERE guild=? AND channel=?').get(guild, i.channelId),
             'Only configured moderators can open this queue from the current staff channel.');
@@ -441,7 +486,7 @@ export class SafeSpace {
           check(owner || people.includes(user), 'Only the requester or a joined Listener can ask for help here.');
           if (j.assistance || j.preference === 'mods') return await reply('A moderator request is already waiting for this space.');
           this.update(j, 'assistance=1');
-          return await reply('Added to the moderator queue. ' + await this.alertStaff(i.guild, config) + ' This is not an emergency service.');
+          return await reply('Added to the moderator queue. ' + await this.alertStaff(i.guild, config, true) + ' This is not an emergency service.');
         }
         if (action === 'remove') {
           check(owner || mod, 'Only the requester or a moderator can remove a Listener.');
