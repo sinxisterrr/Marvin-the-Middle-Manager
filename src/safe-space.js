@@ -3,6 +3,7 @@ import { ChannelType, MessageFlags, PermissionFlagsBits as P } from 'discord.js'
 
 const privateReply = { flags: MessageFlags.Ephemeral };
 const quiet = { parse: [] };
+const waiting = "FROM safe_requests WHERE guild=? AND closed IS NULL AND status='open' AND (preference='mods' OR assistance=1)";
 const button = (action, label, style = 2) => ({ type: 2, custom_id: 'safe:' + action, label, style });
 const row = (...components) => ({ type: 1, components });
 function panel(community) {
@@ -125,17 +126,44 @@ export class SafeSpace {
       catch (error) { if (error.code !== 10008) throw error; }
     }
     const settings = {
-        content: '## 💜 Listener settings\nChoose **Available** to accept new requests, then press **Join Request** on a notice when you’re ready. **Unavailable** pauses new requests without leaving current spaces. Your status reply is private.',
-        components: [row(button('desk:on', 'Available', 3), button('desk:off', 'Unavailable'), button('desk:status', 'My status'), button('desk:tools', 'My tools', 1))],
+        content: '## 💜 Listener settings\nOpen **My Tools** to change your availability privately. When available, press **Join Request** on a notice to help. Moderators can also check the queue here.',
+        components: [row(button('desk:tools', 'My Tools', 1))],
         allowedMentions: quiet,
     };
     if (!msg) {
       msg = await desk.send(settings);
       this.db.prepare('INSERT OR REPLACE INTO safe_desk VALUES (?,?,?)').run(c.guild, desk.id, msg.id);
-    } else if (msg.edit && !msg.components?.[0]?.components.some(item => item.customId === 'safe:desk:tools')) {
+    } else if (msg.edit && msg.content !== settings.content) {
       await msg.edit(settings);
     }
     if (!msg.pinned) await msg.pin();
+  }
+
+  tools(c, actor, mod, showQueue = false, content = null) {
+    const listener = has(actor, c.listener);
+    const on = listener && this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(c.guild, actor.id);
+    const count = mod ? this.db.prepare('SELECT COUNT(*) AS n ' + waiting).get(c.guild).n : 0;
+    const buttons = [];
+    if (listener) buttons.push(on ? button('toggle:off', 'Available', 3) : button('toggle:on', 'Unavailable', 4));
+    if (mod) buttons.push(button('spaces:0', 'Open spaces', 1), button('queue', 'Moderator Queue (' + count + ')', count ? 1 : 2));
+    const components = [row(...buttons)];
+    const lines = [];
+    if (listener) lines.push('**Listener availability**\nTap your current status to switch it. Going unavailable won’t remove you from existing spaces.');
+    if (mod) lines.push('**Moderation**\nOpen spaces lists all active threads. Tap Moderator Queue to refresh waiting requests.');
+    if (mod && showQueue) {
+      lines.push(count ? 'Select a request below to join it. Oldest first, up to 20 at a time.' : 'No requests are waiting.');
+      if (count) components.push(this.queueMenu(c.guild));
+    }
+    return { content, allowedMentions: quiet, components, embeds: [{ title: '💜 My Tools', description: lines.join('\n\n'),
+      color: listener ? (on ? 0x469a89 : 0xc44955) : 0x9574bd }] };
+  }
+
+  queueMenu(guild) {
+    const jobs = this.db.prepare('SELECT * ' + waiting + ' ORDER BY created, id LIMIT 20').all(guild);
+    return row({ type: 3, custom_id: 'safe:moderate', placeholder: 'Choose a request to join', options: jobs.map(j => ({
+      label: j.id + (j.assistance ? ' • Assistance' : ' • Moderators only'), value: j.id,
+      description: [j.support, j.warning].filter(Boolean).join(' • ').slice(0, 100) || 'Moderator assistance requested',
+    })) });
   }
 
   async handle(i) {
@@ -157,7 +185,9 @@ export class SafeSpace {
         return await i.editReply({ content: 'This is a **shared channel**. Everyone with access can read your message and see your name. Nothing has been posted. Open the channel and start a conversation there when you’re ready.',
           components: [row({ type: 2, style: 5, label: 'Open community chat', url: channel.url })] });
       }
-      await i.deferReply(privateReply);
+      const updating = ['toggle','queue','moderate'].includes(action) && i.message?.flags?.has(MessageFlags.Ephemeral);
+      if (updating) await i.deferUpdate();
+      else await i.deferReply(privateReply);
       // One process owns this SQLite connection. Serialize configuration, consent and Discord writes per guild.
       check(!this.busy.has(guild), 'Another Safe Space change is in progress. Please try again shortly.');
       this.busy.add(guild);
@@ -200,7 +230,7 @@ export class SafeSpace {
           try { await this.pinDesk(i.guild, c); } catch {
             return await reply('Safe Space panel pinned. Could not pin Listener settings. Check Pin Messages in the notices channel and restart Marvin.');
           }
-          return await reply('Safe Space and Listener settings pinned. Moderators: check /safe-space queue for private requests.');
+          return await reply('Safe Space and Listener settings pinned. Moderators: open My Tools → Moderator Queue for private requests.');
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
         const mod = config.moderator.split(',').some(role => has(actor, role));
@@ -209,12 +239,15 @@ export class SafeSpace {
             'Use the current pinned Listener settings.');
           const listener = has(actor, config.listener);
           check(listener || mod, 'These tools require a Listener or configured moderator role.');
-          const available = listener && this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user);
-          return await i.editReply({
-            content: ['## Your Safe Space tools', listener && (available ? 'Available for new requests.' : 'Unavailable for new requests.'),
-              mod && 'Open spaces lists all current threads. Use /safe-space queue for requests needing moderator attention.'].filter(Boolean).join('\n'),
-            components: mod ? [row(button('spaces:0', 'Open spaces', 1))] : [],
-          });
+          return await i.editReply(this.tools(config, actor, mod));
+        }
+        if (action === 'toggle' || action === 'queue') {
+          check(i.channelId === config.notices, 'Open My Tools from the current Listener desk.');
+          if (action === 'toggle') {
+            check(has(actor, config.listener) && ['on','off'].includes(id), 'The Listener role is required.');
+            this.db.prepare(id === 'on' ? 'INSERT OR IGNORE INTO safe_available VALUES (?,?)' : 'DELETE FROM safe_available WHERE guild=? AND user=?').run(guild, user);
+          } else check(mod, 'Only configured moderators can open the queue.');
+          return await i.editReply(this.tools(config, actor, mod, action === 'queue'));
         }
         if (action === 'spaces') {
           check(mod && i.channelId === config.notices, 'Only configured moderators can view open spaces from the Listener desk.');
@@ -253,12 +286,9 @@ export class SafeSpace {
           id = i.options.getString('id', true).trim();
         } else if (i.commandName === 'safe-space') {
           check(mod, 'Only the configured moderators can open the queue.');
-          const jobs = this.db.prepare("SELECT * FROM safe_requests WHERE guild=? AND (preference='mods' OR assistance=1) AND status='open' LIMIT 20").all(guild);
+          const jobs = this.db.prepare('SELECT 1 ' + waiting + ' LIMIT 1').get(guild);
           return await i.editReply({ content: 'Private moderator queue (up to 20).',
-            components: jobs.length ? [row({ type: 3, custom_id: 'safe:moderate', options: jobs.map(j => ({
-              label: j.id + (j.assistance ? ' • Assistance' : ' • Moderators only'), value: j.id,
-              description: [j.support, j.warning].filter(Boolean).join(' • ').slice(0, 100),
-            })) })] : [] });
+            components: jobs ? [this.queueMenu(guild)] : [] });
         }
         const j = this.db.prepare('SELECT * FROM safe_requests WHERE guild=? AND ' +
           (action === 'moderate' ? 'id=?' : action === 'join' ? 'id=?' : 'thread=?'))
@@ -294,17 +324,18 @@ export class SafeSpace {
         check(j.status === 'open' || (j.status === 'joining' && ['remove','drop'].includes(action)), 'A Listener is joining. Try again shortly.');
         if (action === 'moderate') {
           check(!owner, 'You can’t respond to your own request as a moderator.');
-          check(j.preference === 'mods' || j.assistance, 'This request is no longer in the queue. Refresh with /safe-space queue.');
+          check(j.preference === 'mods' || j.assistance, 'This request is no longer waiting. Open My Tools → Moderator Queue to refresh.');
           check(can(thread, actor, ...speak), 'You need access to read and post in this thread. Ask an administrator.');
           await thread.members.add(user);
           this.update(j, "assistance=0, preference=CASE WHEN preference='mods' THEN NULL ELSE preference END, warning=CASE WHEN preference='mods' THEN NULL ELSE warning END, support=CASE WHEN preference='mods' THEN NULL ELSE support END");
-          return await reply(thread.url);
+          if (updating && i.channelId === config.notices) return await i.editReply(this.tools(config, actor, mod, true, thread.url));
+          return await i.editReply({ content: thread.url, components: [] });
         }
         if (action === 'join') {
           const { parent } = await validate(i.guild, config);
           check(has(actor, config.listener), 'You need the Listener role to join.');
           check(this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user),
-            'Choose Available in the pinned Listener settings, then press Join Request again.');
+            'Open My Tools in the Listener desk. Tap Unavailable to switch to Available, then press Join Request again.');
           check(can(parent, actor, P.ViewChannel), 'You can’t view the listening room. Ask staff for access.');
           check(can(parent, actor, P.ReadMessageHistory), 'You need Read Message History in the listening room. Ask staff for help.');
           check(can(parent, actor, P.SendMessagesInThreads), 'You need Send Messages in Threads in the listening room. Ask staff for help.');
@@ -351,8 +382,8 @@ export class SafeSpace {
         if (action === 'help') {
           check(people.includes(user), 'Only a Listener who joined this space can use this button. You can contact staff directly.');
           this.update(j, 'assistance=1');
-          await i.guild.channels.fetch(config.notices).then(ch => ch.send({ content: 'Moderator assistance requested. Check /safe-space queue.', allowedMentions: quiet })).catch(() => {});
-          return await reply('Flagged in /safe-space queue. Moderators must check the queue; this is not an emergency service.');
+          await i.guild.channels.fetch(config.notices).then(ch => ch.send({ content: 'Moderator assistance requested. Open My Tools → Moderator Queue.', allowedMentions: quiet })).catch(() => {});
+          return await reply('Added to the moderator queue. Moderators must check the queue; this is not an emergency service.');
         }
         if (action === 'remove') {
           check(owner || mod, 'Only the requester or a moderator can remove a Listener.');
@@ -374,7 +405,7 @@ export class SafeSpace {
     } catch (error) {
       const content = error instanceof SafeError ? error.message :
         'Discord could not complete this step. Check channel access, Manage Threads, private thread creation, and thread sending permissions. Ask a moderator to check the thread before retrying.';
-      if (i.deferred) await i.editReply({ content }).catch(() => {});
+      if (i.deferred) await i.editReply({ content, components: [], embeds: [] }).catch(() => {});
       else if (!i.replied) await i.reply({ content, ...privateReply }).catch(() => {});
     }
   }
@@ -467,7 +498,7 @@ export class SafeSpace {
       await thread.members.add(actor.id);
       const j = this.get(id);
       if (pref === 'any') await this.notify(notices, j);
-      else if (pref === 'mods') await notices.send({ content: 'Moderator attention requested. Check /safe-space queue.', allowedMentions: quiet });
+      else if (pref === 'mods') await notices.send({ content: 'Moderator attention requested. Open My Tools → Moderator Queue.', allowedMentions: quiet });
       else {
         const listener = await member(i.guild, pref);
         check(this.eligible(listener, c, parent), 'Listener no longer available.');

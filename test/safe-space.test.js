@@ -183,7 +183,7 @@ test('private desk tools restrict open spaces and every page to current moderato
   db.exec("INSERT INTO safe_desk VALUES ('g','notices','settings'); UPDATE safe_config SET moderator='other,mod'");
   const guild = interaction('a').guild;
   let role = 'listener';
-  guild.members.fetch = async () => ({ user: { bot: false }, roles: { cache: new Set([role]) } });
+  guild.members.fetch = async ({ user }) => ({ id: user, user: { bot: false }, roles: { cache: new Set([role]) } });
   const click = async action => {
     const i = interaction('a', action);
     i.channelId = 'notices';
@@ -192,7 +192,10 @@ test('private desk tools restrict open spaces and every page to current moderato
     assert.equal(i.deferred, true);
     return i.result;
   };
-  assert.deepEqual((await click('desk:tools')).components, []);
+  const tools = await click('desk:tools');
+  assert.match(tools.embeds[0].title, /My Tools/);
+  assert.deepEqual(tools.components[0].components.map(b => b.label), ['Available']);
+  assert.match((await click('queue')).content, /Only configured/);
   assert.match((await click('spaces:0')).content, /Only configured/);
   role = 'mod';
   assert.equal((await click('desk:tools')).components[0].components[0].label, 'Open spaces');
@@ -262,7 +265,7 @@ test('denials explain the next step privately without exposing private invitatio
     return i.result.content;
   };
   assert.match(await reason(interaction('outsider')), /Listener role/);
-  assert.match(await reason(interaction('c')), /Choose Available/);
+  assert.match(await reason(interaction('c')), /Tap Unavailable/);
   assert.match(await reason(interaction('owner')), /own request/);
   assert.match(await reason(interaction('owner', 'lock')), /Only moderators/);
   assert.match(await reason(interaction('a', 'join:abc:5')), /no longer active/);
@@ -308,4 +311,32 @@ test('requester closes privately and clears routing fields without deleting Disc
   assert.ok(thread.locked && thread.archived);
   assert.equal(safe.get('abc').status, 'closed');
   assert.equal(safe.get('abc').preference, null);
+});
+test('personal toggle and moderator queue update in place and recount on acceptance', async t => {
+  const { db, interaction, safe, thread } = fixture(t);
+  db.exec("UPDATE safe_requests SET preference='mods'; INSERT INTO safe_requests (id,guild,thread,requester,status,created,assistance) VALUES ('help','g','other','z','open','now',1)");
+  thread.permissionsFor = () => ({ has: () => true });
+  thread.url = 'thread-link';
+  const click = async action => {
+    const i = interaction('a', action);
+    i.guild.members.fetch = async () => ({ id: 'a', user: { bot: false }, roles: { cache: new Set(['listener','mod']) } });
+    i.message.flags = { has: () => true };
+    i.deferUpdate = async () => { i.updated = true; i.deferred = true; };
+    i.channelId = 'notices';
+    i.values = ['abc'];
+    await safe.handle(i);
+    assert.equal(i.updated, true);
+    return i.result;
+  };
+  const off = (await click('toggle:off')).components[0].components[0];
+  assert.deepEqual([off.label, off.style], ['Unavailable', 4]);
+  assert.ok(db.prepare("SELECT 1 FROM safe_available WHERE user='b'").get());
+  const on = (await click('toggle:on')).components[0].components[0];
+  assert.deepEqual([on.label, on.style], ['Available', 3]);
+  const queue = await click('queue');
+  assert.equal(queue.components[0].components.at(-1).label, 'Moderator Queue (2)');
+  assert.equal(queue.components[1].components[0].options.length, 2);
+  const accepted = await click('moderate');
+  assert.equal(accepted.content, thread.url);
+  assert.equal(accepted.components[0].components.at(-1).label, 'Moderator Queue (1)');
 });
