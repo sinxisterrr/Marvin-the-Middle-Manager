@@ -1,0 +1,252 @@
+import { randomUUID } from 'node:crypto';
+import { GatewayIntentBits, PermissionFlagsBits as P } from 'discord.js';
+
+const quiet = { parse: [] };
+const row = (...components) => ({ type: 1, components });
+const button = (key, action, label, style = 2) => ({ type: 2, custom_id: 'apply:' + key + ':' + action, label, style });
+const questions = [
+  ['Why would you like to be a Listener?', 'What draws you to volunteering?'],
+  ['What makes someone a good listener?', 'What helps someone feel heard?'],
+  ['How do you maintain your own boundaries?', 'How would you communicate your limits?'],
+  ['Any topics you’d rather avoid?', 'Optional. No need to explain why.'],
+  ['Someone wants listening, not advice', 'How would you respond?'],
+  ['You’re concerned for their immediate safety', 'What would you do?'],
+  ['The conversation becomes overwhelming', 'How would you handle it?'],
+];
+const intro = '💜 **So, you’d like to lend an ear?**\nListeners are volunteers, not therapists. Respect privacy, communicate boundaries and involve staff when needed. You never have to be on call.\n\nModerators and administrators can review your submitted answers. Please leave out personal histories and identifying details. Marvin deletes saved answers on closure or after 30 days of inactivity. Discord messages are separate.';
+const privateData = (content, components = []) => ({ content, components, allowedMentions: quiet });
+const denied = 'This application is no longer active or you don’t have access.';
+const has = (m, role) => m.roles.cache.has(role);
+const fetchMember = (guild, user) => guild.members.fetch({ user, force: true });
+const lifetime = 30 * 86400000;
+
+export class Applications {
+  constructor(client, db, safe) {
+    this.client = client;
+    this.db = db;
+    this.safe = safe;
+    this.busy = new Set();
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS listener_settings (
+        guild TEXT PRIMARY KEY, applicant TEXT, fallback TEXT, message TEXT
+      );
+      CREATE TABLE IF NOT EXISTS listener_forms (
+        id TEXT PRIMARY KEY, guild TEXT, user TEXT, state TEXT, data TEXT, updated INTEGER,
+        UNIQUE(guild,user)
+      );
+    `);
+  }
+
+  config(guild) {
+    return this.db.prepare('SELECT * FROM safe_config JOIN listener_settings USING(guild) WHERE guild=?').get(guild);
+  }
+  clear(guild, user) {
+    const saved = this.db.prepare('SELECT data FROM listener_forms WHERE guild=? AND user=?').get(guild,user);
+    if (saved) this.retire(JSON.parse(saved.data));
+    this.db.prepare('DELETE FROM listener_forms WHERE guild=? AND user=?').run(guild,user);
+  }
+  retire(data) {
+    if (data.notice) void this.client.channels.fetch(data.channel).then(ch => ch.messages.delete(data.notice)).catch(()=>{});
+  }
+  purge() {
+    for (const item of this.db.prepare('SELECT guild,user FROM listener_forms WHERE updated<=?').all(Date.now()-lifetime))
+      this.clear(item.guild,item.user);
+  }
+  async staff(guild,c) {
+    const alert = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(c.guild);
+    if (!alert) throw Error('Staff alerts required');
+    return this.safe.staffChannel(guild,c,alert.channel);
+  }
+  async configure(i,c) {
+    const old = this.config(c.guild);
+    const enabled = i.options.getBoolean('enabled',true);
+    if (!enabled) {
+      this.db.prepare('DELETE FROM listener_settings WHERE guild=?').run(c.guild);
+      for (const item of this.db.prepare('SELECT user FROM listener_forms WHERE guild=?').all(c.guild)) this.clear(c.guild,item.user);
+    } else {
+      const applicant = i.options.getRole('applicant',true).id;
+      const fallback = i.options.getChannel('fallback',true).id;
+      if (old && old.applicant !== applicant && this.db.prepare('SELECT 1 FROM listener_forms WHERE guild=?').get(c.guild))
+        return 'Finish open applications before changing the applicant role.';
+      if (!this.client.options.intents.has(GatewayIntentBits.GuildMembers))
+        return 'Enable Server Members Intent in Discord and set LISTENER_ROLE_TRACKING=true before restarting Marvin.';
+      try { await this.staff(i.guild,c); } catch { return 'Configure a private Staff alerts channel first.'; }
+      const roles = await i.guild.roles.fetch();
+      const role = roles.get(applicant);
+      if ([c.guild,c.listener,c.access,...c.moderator.split(',')].includes(applicant) ||
+          !role?.editable || role.permissions.has(P.Administrator) || !roles.get(c.listener)?.editable || !roles.get(c.access)?.editable)
+        return 'Choose a separate, non-admin Applicant role. Marvin needs Manage Roles and must be above Applicant, Listener and Safe Space.';
+      const channel = await i.guild.channels.fetch(fallback);
+      if ([c.parent,c.notices].includes(fallback) || !channel.permissionsFor(role)?.has([P.ViewChannel,P.ReadMessageHistory]))
+        return 'Choose a text channel applicants can read, such as safe-space-info. Give the Applicant role View Channel and Read Message History there.';
+      const msg = await channel.send(privateData('💜 **Listener applications**\nIf you chose “I’d like to lend an ear” in Channels & Roles, start or resume privately here. No DM required.',
+        [row(button(c.guild,'open','My application',1))]));
+      try { await msg.pin(); } catch {
+        await msg.delete().catch(() => {});
+        return 'Could not pin the application button. Check Pin Messages in the fallback channel.';
+      }
+      this.db.prepare('INSERT OR REPLACE INTO listener_settings VALUES (?,?,?,?)').run(c.guild,applicant,fallback,msg.id);
+    }
+    if (old) await i.guild.channels.fetch(old.fallback).then(ch => ch.messages.delete(old.message)).catch(() => {});
+    return enabled ? 'Applications enabled. New applicants receive a DM. Existing applicants can use the pinned button in <#' + i.options.getChannel('fallback').id + '>.' : 'Applications disabled and saved answers cleared.';
+  }
+
+  create(c, user) {
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO listener_forms VALUES (?,?,?,'draft','{}',?)").run(id,c.guild,user,Date.now());
+    return id;
+  }
+  async sync(m) {
+    const c = this.config(m.guild.id);
+    if (!c || m.user.bot) return;
+    if (this.busy.has(c.guild) || this.safe.busy?.has(c.guild)) {
+      setTimeout(() => fetchMember(m.guild,m.id).then(current=>this.sync(current)).catch(()=>{}),2000).unref();
+      return;
+    }
+    if (has(m,c.listener) || !has(m,c.applicant)) {
+      this.clear(c.guild,m.id);
+      if (has(m,c.listener) && has(m,c.applicant) && c.applicant !== c.listener)
+        await m.roles.remove(c.applicant);
+      return;
+    }
+    if (this.db.prepare('SELECT 1 FROM listener_forms WHERE guild=? AND user=?').get(c.guild,m.id)) return;
+    const id = this.create(c,m.id);
+    await m.send(privateData('**' + m.guild.name + '**\n' + intro, [row(button(id,'first','Start application',1),
+      button(id,'info','What’s expected?'),button(id,'later','Maybe later'))])).catch(() => {});
+  }
+
+  async handle(i) {
+    const [,key,action] = i.customId.split(':');
+    const modal = ['first','second','ask','answer','decline'].includes(action);
+    const reply = (content, components = [], embeds = []) => {
+      const payload = {...privateData(content,components),embeds};
+      return i.deferred ? i.editReply(payload) : i.reply({...payload,flags:64});
+    };
+    try {
+      if (!modal) await i.deferReply({flags:64});
+      const open = action === 'open';
+      const form = this.db.prepare('SELECT * FROM listener_forms WHERE id=? AND updated>?').get(key,Date.now()-lifetime);
+      const c = this.config(open ? key : form?.guild ?? '');
+      if (!c || (i.guildId && i.guildId !== c.guild)) return await reply(denied);
+      const guild = this.client.guilds.cache.get(c.guild);
+      const user = open ? i.user.id : form.user;
+      const staffAction = ['view','ask','askSave','approve','confirm','decline','declineSave'].includes(action);
+      if (!staffAction && user !== i.user.id) return await reply(denied);
+      if (staffAction) {
+        if (user === i.user.id || i.guildId !== c.guild || !['pending','follow'].includes(form.state)) return await reply(denied);
+        const actor = await fetchMember(guild,i.user.id);
+        const admin = actor.permissions.has(P.Administrator);
+        if (!admin && (!c.moderator.split(',').some(id=>has(actor,id)) || ['approve','confirm','decline','declineSave'].includes(action)))
+          return await reply('Only authorized reviewers can do that. Final decisions require Administrator.');
+        if (['approve','confirm','decline','declineSave','ask','askSave'].includes(action) && form.state !== 'pending')
+          return await reply('Wait for the applicant to respond to the follow-up first.');
+        if (action === 'approve') return await reply('Approve <@' + user + '> and grant Listener and Safe Space?',
+          [row(button(key,'confirm:' + form.updated,'Confirm approval',3))]);
+      }
+      const m = await fetchMember(guild,user);
+      if (has(m,c.listener) || !has(m,c.applicant)) {
+        this.clear(c.guild,user);
+        return await reply(has(m,c.listener) ? 'Listener access already granted. No application needed.' : 'The Listener Applicant role is required.');
+      }
+      if (this.config(c.guild)?.applicant !== c.applicant) return await reply(denied);
+      if (open) {
+        if (i.message.id !== c.message || i.channelId !== c.fallback) return await reply(denied);
+        this.purge();
+        const existing = this.db.prepare('SELECT id FROM listener_forms WHERE guild=? AND user=?').get(c.guild,user);
+        return await reply(intro,[row(button(existing?.id ?? this.create(c,user),'resume','Open application',1))]);
+      }
+      const latest = this.db.prepare('SELECT * FROM listener_forms WHERE id=?').get(key);
+      if (!latest || latest.updated !== form.updated || this.busy.has(c.guild) || this.safe.busy?.has(c.guild)) return await reply('The application changed or Marvin is busy. Please reopen it.');
+      const data = JSON.parse(form.data);
+      const draft = form.state === 'draft';
+      const save = state => this.db.prepare('UPDATE listener_forms SET state=?,data=?,updated=? WHERE id=?')
+        .run(state,JSON.stringify(data),Math.max(Date.now(),form.updated+1),key);
+      const b = (a,label,style) => button(key,a,label,style);
+      const withdraw = b('withdraw','Withdraw',4);
+      const fields = questions.map(([name],n)=>({name,value:data[n] || '—'}));
+      if (data.question) fields.push({name:'Follow-up',value:data.question},{name:'Answer',value:data.answer || 'Awaiting reply'});
+      const review = [{title:'Listener application',color:0x9574bd,fields}];
+      if (action === 'view') return await reply('Applicant: <@' + user + '>',[],review);
+      if (action === 'later' || action === 'info') return await reply(intro,[row(b('resume','Resume'),withdraw)]);
+      if (action === 'withdraw') return await reply('Delete your answers and remove Listener Applicant?', [row(b('cancel','Confirm withdrawal',4))]);
+      if (action === 'resume' && !draft) return await reply('Your application is with staff.',
+        [row(...(form.state === 'follow' ? [b('answer','Reply to follow-up',1)] : []),withdraw)],review);
+      if (action === 'resume' && !data[0]) return await reply(intro,[row(b('first','Start',1),withdraw)]);
+      if (modal) {
+        if ((['first','second'].includes(action) && !draft) || (action === 'answer' && form.state !== 'follow') ||
+          (action === 'ask' && form.state !== 'pending')) return await reply(denied);
+        const single = {ask:'Your follow-up question',answer:'Your reply',decline:'Private message to applicant'};
+        const indices = action === 'first' ? [0,1,2,3] : action === 'second' ? [4,5,6] : ['note'];
+        return await i.showModal({custom_id:'apply:' + key + ':' + action + 'Save:' + form.updated,
+          title:single[action] ?? (action === 'first' ? 'Getting to know you' : 'Three scenarios'),
+          components:indices.map(n=>({type:18,label:single[action] ?? questions[n][0],component:{
+            type:4,style:2,custom_id:String(n),required:n!==3,max_length:550,
+            placeholder:questions[n]?.[1],value:data[n] || undefined,
+          }}))});
+      }
+      const input = name => i.fields.getTextInputValue(String(name)).trim();
+      if ((action.endsWith('Save') || action === 'confirm') && i.customId.split(':')[3] !== String(form.updated)) return await reply('This form changed. Reopen it before continuing.');
+      if (draft && ['firstSave','secondSave'].includes(action)) {
+        for (const n of action === 'firstSave' ? [0,1,2,3] : [4,5,6]) {
+          data[n] = input(n);
+          if (!data[n] && n !== 3) return await reply('Please complete each required answer.');
+        }
+        save('draft');
+      }
+      if (draft && ['resume','firstSave','secondSave'].includes(action)) {
+        if (!data[4]) return await reply('Part one saved privately.',[row(b('second','Continue to scenarios',1),b('first','Edit'),withdraw)]);
+        return await reply('By submitting, I agree to respect privacy, communicate boundaries and involve staff when needed. I understand that I’m a volunteer, not a therapist. Staff will see these answers.',
+          [row(b('submit','Agree & submit',3),b('first','Edit part one'),b('second','Edit scenarios'),withdraw)],review);
+      }
+      this.busy.add(c.guild);
+      this.safe.busy?.add(c.guild);
+      try {
+        if (action === 'cancel') {
+          await m.roles.remove(c.applicant);
+          this.clear(c.guild,user);
+          return await reply('Application withdrawn. Saved answers deleted.');
+        }
+        if ((action === 'submit' && draft && questions.every((_,n)=>n===3 || data[n])) ||
+            (action === 'answerSave' && form.state === 'follow')) {
+          if (action === 'answerSave') data.answer = input('note');
+          const desk = await this.staff(guild,c);
+          const message = await desk.send(privateData('📋 **Listener application** · <@' + user + '> · ' + (draft ? 'Pending review' : 'Follow-up received'),
+            [row(b('view','View privately',1),b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))]));
+          this.retire(data);
+          data.notice = message.id;
+          data.channel = desk.id;
+          save('pending');
+          return await reply('Delivered to management. I have resisted the urge to purchase a laminator.',[row(b('resume','View status'),withdraw)]);
+        }
+        if (action === 'askSave' && form.state === 'pending') {
+          data.question = input('note');
+          data.answer = null;
+          save('follow');
+          await i.guild.channels.fetch(data.channel).then(ch=>ch.messages.edit(data.notice, {content:'📋 Listener application · <@' + user + '> · Awaiting reply',allowedMentions:quiet})).catch(()=>{});
+          const sent = await m.send(privateData('Staff have a follow-up question:\n' + data.question,[row(b('answer','Reply',1),withdraw)])).catch(()=>null);
+          return await reply(sent ? 'Question sent.' : 'DM failed. The question is available via My application.');
+        }
+        if (action === 'confirm' || action === 'declineSave') {
+          const approved = action === 'confirm';
+          if (approved) {
+            const roles = await guild.roles.fetch();
+            if (![c.listener,c.access].every(id=>roles.get(id)?.editable && !roles.get(id).permissions.has(P.Administrator) && !c.moderator.split(',').includes(id)))
+              return await reply('Check role hierarchy and permissions before approving.');
+            this.db.prepare('DELETE FROM safe_available WHERE guild=? AND user=?').run(c.guild,user);
+            await m.roles.add(c.access);
+            await m.roles.add(c.listener);
+          }
+          await m.roles.remove(c.applicant);
+          this.clear(c.guild,user);
+          const note = approved ? '💜 Welcome to the Listener team! You start unavailable. Open <#' + c.notices + '> → My Tools to opt in when ready.'
+            : 'Thank you for offering to listen. We’re not moving forward with this application.\n' + input('note');
+          const sent = await m.send(privateData(note)).catch(()=>null);
+          return await reply((approved ? 'Approved.' : 'Declined.') + (sent ? ' Applicant notified.' : ' DM failed; please follow up privately.'));
+        }
+        return await reply(denied);
+      } finally { this.busy.delete(c.guild); this.safe.busy?.delete(c.guild); }
+    } catch {
+      await reply('Marvin could not finish this step. Check roles, staff alerts and channel permissions before retrying.').catch(()=>{});
+    }
+  }
+}

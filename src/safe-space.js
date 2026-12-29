@@ -261,6 +261,10 @@ export class SafeSpace {
         const reply = content => i.editReply({ content, allowedMentions: quiet });
         if (i.commandName === 'safe-space-admin') {
           check(actor.permissions.has(P.Administrator), 'Only administrators can configure Safe Space.');
+          if (i.options.getSubcommand() === 'applications') {
+            check(config, 'Configure Safe Space first.');
+            return await reply(await this.applications.configure(i, config));
+          }
           if (i.options.getSubcommand() === 'alerts') {
             check(config, 'Open /marvin → Safe Space → Full setup first.');
             const channel = i.options.getChannel('channel');
@@ -280,6 +284,7 @@ export class SafeSpace {
             check(config, 'Open /marvin → Safe Space → Full setup first.');
             const roles = [1,2,3,4].map(n => i.options.getRole('role' + n)?.id).filter(Boolean);
             const moderator = roles.join(',');
+            check(!roles.includes(this.applications?.config(guild)?.applicant), 'The Applicant role cannot be a moderator role.');
             await validate(i.guild, { ...config, moderator });
             const alert = this.db.prepare('SELECT channel FROM safe_alerts WHERE guild=?').get(guild);
             if (alert) await this.staffChannel(i.guild, { ...config, moderator }, alert.channel);
@@ -291,6 +296,8 @@ export class SafeSpace {
           const c = { guild };
           for (const key of ['access', 'listener', 'moderator']) c[key] = i.options.getRole(key, true).id;
           c.moderator = [c.moderator, ...[2,3,4].map(n => i.options.getRole('moderator' + n)?.id)].filter(Boolean).join(',');
+          check(![c.access,c.listener,...c.moderator.split(',')].includes(this.applications?.config(guild)?.applicant),
+            'Keep the Applicant role separate from Safe Space, Listener and moderator roles.');
           for (const key of ['parent', 'notices', 'panel']) c[key] = i.options.getChannel(key, true).id;
           const { board } = await validate(i.guild, c);
           const community = i.options.getChannel('community');

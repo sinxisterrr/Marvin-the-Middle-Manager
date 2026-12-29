@@ -12,7 +12,7 @@ const departments = {
     'event-add': 'Register event', 'event-list': 'Events', grant: 'Grant stamp', 'event-remove': 'Retire event',
   }],
   'movie-admin': ['🍿 Movie night', 0xc8647a, { setup: 'Movie settings', pause: 'Pause', resume: 'Resume' }],
-  'safe-space-admin': ['💜 Safe Space', 0x9574bd, { setup: 'Full setup', moderators: 'Moderator roles', alerts: 'Staff alerts' }],
+  'safe-space-admin': ['💜 Safe Space', 0x9574bd, { setup: 'Full setup', moderators: 'Moderator roles', alerts: 'Staff alerts', applications: 'Listener applications' }],
 };
 const row = (...components) => ({ type: 1, components });
 const btn = (path, label, style = 2) => ({ type: 2, custom_id: 'office:' + path, label, style });
@@ -219,6 +219,7 @@ export class Office {
         }
         if (sub === 'alerts' && !values.channel) summary.push('Disable staff notifications.');
         if (sub === 'moderators') summary.push('This replaces the moderator role list.');
+        if (sub === 'applications' && !values.enabled) summary.push('Disable applications and delete all saved answers.');
         if (sub === 'event-add' && values.backfill == null) summary.push('Existing role holders will receive stamps.');
         const body = values.body ?? values.answers ?? values.response;
         draft.ready = randomUUID();

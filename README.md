@@ -88,3 +88,9 @@ Administrative commands require Discord's **Manage Server** permission. The same
 State lives in `data/movie-night.sqlite` by default. Passport stamp artwork is preserved in `data/passport-stamps` by default. Mount/back up the entire `data` directory in Coolify so the ledger and original event art survive redeployments. The scheduler checks once per minute and serially catches up missed phase transitions after downtime. Tokens belong only in `.env`; never commit that file.
 
 Run `pnpm test` for schedule tests and `pnpm run check` for syntax validation.
+
+## Listener applications
+
+Enable Server Members Intent and either LISTENER_ROLE_TRACKING=true or existing PASSPORT_ROLE_TRACKING=true. Configure Staff alerts first, then use /marvin → Safe Space → Listener applications. Set Enabled to Yes. Use a separate non-privileged Applicant role and give it read access to the fallback channel only. Never make Listener or moderator roles self-assignable. Marvin needs Manage Roles above Applicant, Listener and Safe Space, plus Send Messages and Pin Messages at the fallback.
+
+Applicants can use the pinned My application button if DMs are closed or their role predates setup. Moderators can review and ask follow-ups; only administrators can approve or decline. Manual Listener grants bypass the application and leave availability unchanged. Approval grants Safe Space and Listener with availability off. Removing Applicant cancels a pending application. Saved answers are in the SQLite database: restrict access to it and its backups. Closed forms are deleted; hourly cleanup removes forms inactive for 30 days. Discord messages and backup copies are separate.
