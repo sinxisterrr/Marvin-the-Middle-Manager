@@ -37,6 +37,38 @@ function setup(t) {
   }
   return {db,app,m,roles,posts,dms,get,click,submit};
 }
+test('setup catches existing applicants once and respects manually granted Listener',async t=>{
+  const {app,m,dms,roles}=setup(t);
+  m.guild.members.list=async()=>new Map([[m.id,m]]);
+  const c=app.config('g');
+  roles.add('listener');
+  await app.catchUp(m.guild,c);
+  assert.equal(dms.length,0);
+  roles.delete('listener');
+  await app.catchUp(m.guild,c);
+  await app.catchUp(m.guild,c);
+  await app.sync(m);
+  assert.equal(dms.length,1);
+});
+
+test('failed delivery can be retried privately without replacing a draft',async t=>{
+  const {app,m,db,get,click,dms}=setup(t);
+  const send=m.send;
+  m.send=async()=>{throw Error('closed');};
+  await app.sync(m);
+  const id=get().id;
+  const pin=await click('apply:g:open');
+  const retry=pin.components[0].components[1].custom_id;
+  assert.match((await click(retry)).embeds[0].description,/wait a minute/);
+  db.exec('UPDATE listener_delivery SET attempted=0');
+  m.send=send;
+  assert.match((await click(retry)).embeds[0].description,/Invitation sent/);
+  assert.equal(get().id,id);
+  assert.equal(dms[0].components[0].components[0].custom_id,'apply:'+id+':resume');
+  await click(retry);
+  assert.equal(dms.length,1);
+});
+
 test('manual Listener assignment supersedes a pending review and preserves availability',async t=>{
   const {db,app,m,roles,get,click,submit}=setup(t);
   const key=await submit();
@@ -45,7 +77,7 @@ test('manual Listener assignment supersedes a pending review and preserves avail
   assert.equal(get(),undefined);
   assert.deepEqual([...roles],['listener']);
   assert.ok(db.prepare('SELECT 1 FROM safe_available').get());
-  assert.match((await click(key+'approve','admin')).content,/no longer/);
+  assert.match((await click(key+'approve','admin')).embeds[0].description,/no longer/);
   roles.delete('listener');
   await app.sync(m);
   assert.equal(get(),undefined);
@@ -55,19 +87,39 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   const key=await submit();
   assert.equal(get().state,'pending');
   assert.equal(dms.length,1);
+  assert.match(dms[0].embeds[0].title,/lend an ear/);
+  assert.equal(dms[0].embeds[0].fields.length,3);
+  assert.match(posts[0].embeds[0].description,/Pending review/);
   assert.doesNotMatch(JSON.stringify(posts),/private reply/);
   assert.ok((await click(key+'view','mod')).embeds.length);
-  assert.match((await click(key+'approve','mod')).content,/Administrator/);
+  assert.match((await click(key+'approve','mod')).embeds[0].description,/Administrator/);
   await click((await click(key+'ask','mod')).custom_id,'mod');
   assert.equal(get().state,'follow');
+  assert.match(dms.at(-1).embeds[0].title,/question/);
   await click((await click(key+'answer')).custom_id);
   assert.equal(get().state,'pending');
+  assert.match(posts.at(-1).embeds[0].description,/Follow-up received/);
+  assert.doesNotMatch(JSON.stringify(posts),/private reply/);
   const decision=await click(key+'approve','admin');
   await click(decision.components[0].components[0].custom_id,'admin');
   assert.equal(get(),undefined);
   assert.deepEqual([...roles],['access','listener']);
+  assert.match(dms.at(-1).embeds[0].title,/approved/);
   assert.equal(db.prepare('SELECT 1 FROM safe_available').get(),undefined);
 });
+test('existing application pin upgrades once and keeps its application button',async t=>{
+  const {app}=setup(t);
+  const edits=[];
+  const pin={author:{id:'marvin'},embeds:[],edit:async payload=>{edits.push(payload);pin.embeds=payload.embeds;}};
+  app.client.user={id:'marvin'};
+  app.client.channels.fetch=async()=>({messages:{fetch:async()=>pin}});
+  await app.refreshPins();
+  await app.refreshPins();
+  assert.equal(edits.length,1);
+  assert.equal(edits[0].content,null);
+  assert.equal(edits[0].components[0].components[0].custom_id,'apply:g:open');
+});
+
 test('closed DMs allow fallback, no duplicate draft, and withdrawal clears data',async t=>{
   const {m,app,get,click,roles}=setup(t);
   m.send=async()=>{throw Error();};

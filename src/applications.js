@@ -13,12 +13,28 @@ const questions = [
   ['You’re concerned for their immediate safety', 'What would you do?'],
   ['The conversation becomes overwhelming', 'How would you handle it?'],
 ];
-const intro = '💜 **So, you’d like to lend an ear?**\nListeners are volunteers, not therapists. Respect privacy, communicate boundaries and involve staff when needed. You never have to be on call.\n\nModerators and administrators can review your submitted answers. Please leave out personal histories and identifying details. Marvin deletes saved answers on closure or after 30 days of inactivity. Discord messages are separate.';
-const privateData = (content, components = []) => ({ content, components, allowedMentions: quiet });
+const purple = 0x9574bd, mint = 0x469a89, amber = 0xd5a14b;
+const card = (title, description, color = purple, fields = []) => ({
+  title, description, color, fields, footer: { text: 'Safe Space  •  Listener applications' },
+});
+const intro = card('💜 So, you’d like to lend an ear?',
+  'Thank you for offering to listen. You don’t need perfect answers. Take your time, and share only what you’re comfortable sharing.', purple, [
+    { name: 'What we ask', value: 'Listen without judgment, respect privacy, communicate your limits and involve staff when needed. You’re a volunteer, not a therapist. You never have to be on call.' },
+    { name: 'Two short steps', value: '**01** · Getting to know you\n**02** · Three scenarios\nYou can review and edit your answers before submitting.' },
+    { name: 'Your privacy', value: 'Moderators and administrators can review submitted answers. Leave out personal histories and identifying details. Marvin deletes saved answers on closure or after 30 days of inactivity. Discord messages are separate.' },
+  ]);
+const privateData = (body, components = []) => ({
+  embeds: [typeof body === 'string' ? card('💜 Listener application', body) : body], components, allowedMentions: quiet,
+});
+const fallbackCard = guild => privateData(card('💜 Listener applications',
+  'Chose **I’d like to lend an ear** in Channels & Roles? Start here or pick up where you left off.\n\nYour answers stay off this channel. No DMs required.'),
+  [row(button(guild,'open','My application',1))]);
+const reviewCard = (user, status, color) => card('📋 Listener application', '**Applicant** · <@' + user + '>\n**Status** · ' + status, color);
 const denied = 'This application is no longer active or you don’t have access.';
 const has = (m, role) => m.roles.cache.has(role);
 const fetchMember = (guild, user) => guild.members.fetch({ user, force: true });
 const lifetime = 30 * 86400000;
+const retryDelay = 60000;
 
 export class Applications {
   constructor(client, db, safe) {
@@ -26,6 +42,7 @@ export class Applications {
     this.db = db;
     this.safe = safe;
     this.busy = new Set();
+    this.sending = new Set();
     db.exec(`
       CREATE TABLE IF NOT EXISTS listener_settings (
         guild TEXT PRIMARY KEY, applicant TEXT, fallback TEXT, message TEXT
@@ -34,7 +51,22 @@ export class Applications {
         id TEXT PRIMARY KEY, guild TEXT, user TEXT, state TEXT, data TEXT, updated INTEGER,
         UNIQUE(guild,user)
       );
+      CREATE TABLE IF NOT EXISTS listener_delivery (
+        id TEXT PRIMARY KEY REFERENCES listener_forms(id) ON DELETE CASCADE,
+        attempted INTEGER NOT NULL, delivered INTEGER NOT NULL
+      );
     `);
+  }
+
+  async refreshPins() {
+    for (const c of this.db.prepare('SELECT * FROM listener_settings').all()) {
+      try {
+        const channel = await this.client.channels.fetch(c.fallback);
+        const msg = await channel.messages.fetch(c.message);
+        if (msg.author.id === this.client.user.id && !msg.embeds.length)
+          await msg.edit({ content: null, ...fallbackCard(c.guild) });
+      } catch { console.warn('Could not refresh Listener application pin for guild', c.guild); }
+    }
   }
 
   config(guild) {
@@ -79,8 +111,8 @@ export class Applications {
       const channel = await i.guild.channels.fetch(fallback);
       if ([c.parent,c.notices].includes(fallback) || !channel.permissionsFor(role)?.has([P.ViewChannel,P.ReadMessageHistory]))
         return 'Choose a text channel applicants can read, such as safe-space-info. Give the Applicant role View Channel and Read Message History there.';
-      const msg = await channel.send(privateData('💜 **Listener applications**\nIf you chose “I’d like to lend an ear” in Channels & Roles, start or resume privately here. No DM required.',
-        [row(button(c.guild,'open','My application',1))]));
+      if (!channel.permissionsFor(i.guild.members.me)?.has(P.EmbedLinks)) return 'Give Marvin Embed Links in the fallback channel.';
+      const msg = await channel.send(fallbackCard(c.guild));
       try { await msg.pin(); } catch {
         await msg.delete().catch(() => {});
         return 'Could not pin the application button. Check Pin Messages in the fallback channel.';
@@ -88,7 +120,27 @@ export class Applications {
       this.db.prepare('INSERT OR REPLACE INTO listener_settings VALUES (?,?,?,?)').run(c.guild,applicant,fallback,msg.id);
     }
     if (old) await i.guild.channels.fetch(old.fallback).then(ch => ch.messages.delete(old.message)).catch(() => {});
-    return enabled ? 'Applications enabled. New applicants receive a DM. Existing applicants can use the pinned button in <#' + i.options.getChannel('fallback').id + '>.' : 'Applications disabled and saved answers cleared.';
+    if (!enabled) return 'Applications disabled and saved answers cleared.';
+    const current = this.config(c.guild);
+    const result = await this.catchUp(i.guild,current).catch(() => 'Could not check existing applicants. Check Server Members Intent.');
+    return 'Applications enabled. ' + result + ' Applicants can start privately or request a DM via My application in <#' + current.fallback + '>.';
+  }
+
+  async catchUp(guild,c) {
+    let after, sent = 0, failed = 0;
+    do {
+      const page = await guild.members.list({limit:1000, after, cache:false});
+      for (const m of page.values()) {
+        if (m.user.bot || !has(m,c.applicant) || has(m,c.listener)) continue;
+        const existing = this.db.prepare('SELECT f.id, f.state, d.delivered, d.attempted FROM listener_forms f LEFT JOIN listener_delivery d USING(id) WHERE f.guild=? AND f.user=?').get(c.guild,m.id);
+        if (existing && (existing.state !== 'draft' || existing.delivered !== 0 || Date.now()-existing.attempted < retryDelay)) continue;
+        const id = existing?.id ?? this.create(c,m.id);
+        if (await this.invite(m,id,!!existing)) sent++; else failed++;
+      }
+      if (page.size < 1000) break;
+      after = page.lastKey();
+    } while (after);
+    return 'Existing applicants: ' + sent + ' invitations sent, ' + failed + ' undelivered.';
   }
 
   create(c, user) {
@@ -109,17 +161,32 @@ export class Applications {
         await m.roles.remove(c.applicant);
       return;
     }
-    if (this.db.prepare('SELECT 1 FROM listener_forms WHERE guild=? AND user=?').get(c.guild,m.id)) return;
-    const id = this.create(c,m.id);
-    await m.send(privateData('**' + m.guild.name + '**\n' + intro, [row(button(id,'first','Start application',1),
-      button(id,'info','What’s expected?'),button(id,'later','Maybe later'))])).catch(() => {});
+    const existing = this.db.prepare('SELECT * FROM listener_forms WHERE guild=? AND user=?').get(c.guild,m.id);
+    if (existing) return;
+    await this.invite(m,this.create(c,m.id));
+  }
+
+  async invite(m,id,resume=false) {
+    if (this.sending.has(id)) return false;
+    this.sending.add(id);
+    this.db.prepare('INSERT OR REPLACE INTO listener_delivery VALUES (?,?,0)').run(id,Date.now());
+    try {
+      await m.send(privateData({...intro, author: { name: m.guild.name }}, [
+        row(button(id,resume?'resume':'first',resume?'Open application':'Start application',1),
+          button(id,'info','What’s expected?'),button(id,'later','Maybe later'))]));
+      this.db.prepare('UPDATE listener_delivery SET delivered=1 WHERE id=?').run(id);
+      return true;
+    } catch (error) {
+      console.warn('Listener invitation DM failed; Discord code:', Number(error.code) || 'unknown');
+      return false;
+    } finally { this.sending.delete(id); }
   }
 
   async handle(i) {
     const [,key,action] = i.customId.split(':');
     const modal = ['first','second','ask','answer','decline'].includes(action);
     const reply = (content, components = [], embeds = []) => {
-      const payload = {...privateData(content,components),embeds};
+      const payload = privateData(embeds.length ? {...embeds[0], description:content} : content,components);
       return i.deferred ? i.editReply(payload) : i.reply({...payload,flags:64});
     };
     try {
@@ -153,7 +220,18 @@ export class Applications {
         if (i.message.id !== c.message || i.channelId !== c.fallback) return await reply(denied);
         this.purge();
         const existing = this.db.prepare('SELECT id FROM listener_forms WHERE guild=? AND user=?').get(c.guild,user);
-        return await reply(intro,[row(button(existing?.id ?? this.create(c,user),'resume','Open application',1))]);
+        const id = existing?.id ?? this.create(c,user);
+        return await reply(intro,[row(button(id,'resume','Open application',1),button(id,'resend','Send me the DM'))]);
+      }
+      if (action === 'resend') {
+        const last = this.db.prepare('SELECT * FROM listener_delivery WHERE id=?').get(key);
+        const go = [row(button(key,'resume','Open application',1))];
+        if (this.sending.has(key) || (last && Date.now()-last.attempted < retryDelay))
+          return await reply(last?.delivered ? 'Marvin just sent your invitation. Check your DMs or open it here.' :
+            'Please wait a minute before retrying. You can open your application here instead.',go);
+        const sent = await this.invite(m,key,true);
+        return await reply(sent ? 'Invitation sent. Check your DMs or message requests.' :
+          'I couldn’t deliver the DM. Check your server DM settings or open the application privately here.',go);
       }
       const latest = this.db.prepare('SELECT * FROM listener_forms WHERE id=?').get(key);
       if (!latest || latest.updated !== form.updated || this.busy.has(c.guild) || this.safe.busy?.has(c.guild)) return await reply('The application changed or Marvin is busy. Please reopen it.');
@@ -165,7 +243,7 @@ export class Applications {
       const withdraw = b('withdraw','Withdraw',4);
       const fields = questions.map(([name],n)=>({name,value:data[n] || '—'}));
       if (data.question) fields.push({name:'Follow-up',value:data.question},{name:'Answer',value:data.answer || 'Awaiting reply'});
-      const review = [{title:'Listener application',color:0x9574bd,fields}];
+      const review = [card(draft ? '📝 Review your answers' : '💜 Listener application', '', purple, fields)];
       if (action === 'view') return await reply('Applicant: <@' + user + '>',[],review);
       if (action === 'later' || action === 'info') return await reply(intro,[row(b('resume','Resume'),withdraw)]);
       if (action === 'withdraw') return await reply('Delete your answers and remove Listener Applicant?', [row(b('cancel','Confirm withdrawal',4))]);
@@ -194,7 +272,7 @@ export class Applications {
         save('draft');
       }
       if (draft && ['resume','firstSave','secondSave'].includes(action)) {
-        if (!data[4]) return await reply('Part one saved privately.',[row(b('second','Continue to scenarios',1),b('first','Edit'),withdraw)]);
+        if (!data[4]) return await reply(card('💜 Step 1 of 2 · Saved', 'Your answers are saved privately. Next up: three short scenarios. You can come back later.'),[row(b('second','Continue to scenarios',1),b('first','Edit'),withdraw)]);
         return await reply('By submitting, I agree to respect privacy, communicate boundaries and involve staff when needed. I understand that I’m a volunteer, not a therapist. Staff will see these answers.',
           [row(b('submit','Agree & submit',3),b('first','Edit part one'),b('second','Edit scenarios'),withdraw)],review);
       }
@@ -210,20 +288,20 @@ export class Applications {
             (action === 'answerSave' && form.state === 'follow')) {
           if (action === 'answerSave') data.answer = input('note');
           const desk = await this.staff(guild,c);
-          const message = await desk.send(privateData('📋 **Listener application** · <@' + user + '> · ' + (draft ? 'Pending review' : 'Follow-up received'),
+          const message = await desk.send(privateData(reviewCard(user,draft ? 'Pending review' : 'Follow-up received',draft ? amber : mint),
             [row(b('view','View privately',1),b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))]));
           this.retire(data);
           data.notice = message.id;
           data.channel = desk.id;
           save('pending');
-          return await reply('Delivered to management. I have resisted the urge to purchase a laminator.',[row(b('resume','View status'),withdraw)]);
+          return await reply(card('✅ Delivered to management', 'Your application is with the team.\n\n*I have resisted the urge to purchase a laminator.*',mint),[row(b('resume','View status'),withdraw)]);
         }
         if (action === 'askSave' && form.state === 'pending') {
           data.question = input('note');
           data.answer = null;
           save('follow');
-          await i.guild.channels.fetch(data.channel).then(ch=>ch.messages.edit(data.notice, {content:'📋 Listener application · <@' + user + '> · Awaiting reply',allowedMentions:quiet})).catch(()=>{});
-          const sent = await m.send(privateData('Staff have a follow-up question:\n' + data.question,[row(b('answer','Reply',1),withdraw)])).catch(()=>null);
+          await i.guild.channels.fetch(data.channel).then(ch=>ch.messages.edit(data.notice, {content:null,embeds:[reviewCard(user,'Awaiting reply',purple)],allowedMentions:quiet})).catch(()=>{});
+          const sent = await m.send(privateData(card('💬 A question from the team',data.question,amber),[row(b('answer','Reply',1),withdraw)])).catch(()=>null);
           return await reply(sent ? 'Question sent.' : 'DM failed. The question is available via My application.');
         }
         if (action === 'confirm' || action === 'declineSave') {
@@ -240,7 +318,7 @@ export class Applications {
           this.clear(c.guild,user);
           const note = approved ? '💜 Welcome to the Listener team! You start unavailable. Open <#' + c.notices + '> → My Tools to opt in when ready.'
             : 'Thank you for offering to listen. We’re not moving forward with this application.\n' + input('note');
-          const sent = await m.send(privateData(note)).catch(()=>null);
+          const sent = await m.send(privateData(card(approved ? '🌱 Application approved' : '💜 A note from the team',note,approved ? mint : purple))).catch(()=>null);
           return await reply((approved ? 'Approved.' : 'Declined.') + (sent ? ' Applicant notified.' : ' DM failed; please follow up privately.'));
         }
         return await reply(denied);
