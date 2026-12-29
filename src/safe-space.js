@@ -12,6 +12,18 @@ function pingPanel(mode) {
 const waiting = "FROM safe_requests WHERE guild=? AND closed IS NULL AND status='open' AND (preference='mods' OR assistance=1)";
 const button = (action, label, style = 2) => ({ type: 2, custom_id: 'safe:' + action, label, style });
 const row = (...components) => ({ type: 1, components });
+// Older spaces store one DM target in preference. Keep its original button valid.
+function invitations(j) {
+  const invites = JSON.parse(j.invites);
+  if (j.preference && !['any','mods'].includes(j.preference)) invites[j.preference] = String(j.generation);
+  return invites;
+}
+function roster(j) {
+  const lines = JSON.parse(j.participants).map(id => '🟢 <@' + id + '> · Joined');
+  for (const id of Object.keys(invitations(j))) lines.push('🟡 <@' + id + '> · Invited');
+  if (j.preference === 'any') lines.push('📬 Open request · Waiting for a volunteer');
+  return { name: '💜 Listeners', value: lines.join('\n') || 'No Listeners joined or invited.' };
+}
 function panel(community) {
   const components = [
     { type: 10, content: '## 🫂 A space for you\nYou don’t need to explain what happened. Choose what feels right today.\n\n**Private space** — Marvin invites you into a private thread. Administrators and people with Manage Threads can also see it. Archiving doesn’t delete it.\n\n**Open requests show your name**, support choice and optional warning labels to everyone in the Listener desk before anyone joins. A specific invitation goes by DM. Moderator-only details stay in the staff queue.' },
@@ -169,7 +181,7 @@ export class SafeSpace {
     const request = this.db.prepare('SELECT id, notice FROM safe_requests WHERE guild=? AND thread=? AND closed IS NULL').get(guild.id, thread);
     if (!request) return;
     this.db.prepare(`UPDATE safe_requests SET status='closed', closed=?, participants='[]',
-      preference=NULL, support=NULL, warning=NULL, assistance=0, notice=NULL WHERE guild=? AND id=?`)
+      preference=NULL, invites='{}', support=NULL, warning=NULL, assistance=0, notice=NULL WHERE guild=? AND id=?`)
       .run(new Date().toISOString(), guild.id, request.id);
     const config = this.db.prepare('SELECT notices FROM safe_config WHERE guild=?').get(guild.id);
     if (request.notice && config) {
@@ -465,13 +477,15 @@ export class SafeSpace {
           ? 'No active invitation matches your account and this ID. Check the ID and server in your DM.'
           : 'This invitation is no longer active. Check the Listener desk for a current request.';
         check(j && !j.closed && j.thread, action === 'join' ? inviteError : 'This space is closed or no longer exists. Use the pinned panel to request a new space.');
+        const invites = invitations(j);
+        const personal = direct || i.commandName === 'safe-space';
+        const openDesk = j.preference === 'any';
         if (action === 'join') {
-          if (direct) check(inviteGeneration === String(j.generation), inviteError);
           check(j.requester !== user, 'You can’t join your own request as a Listener.');
           check(!JSON.parse(j.participants).includes(user), 'You already joined this space. Open it in the listening room.');
-          check(j.preference === 'any'
-            ? !direct && String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice
-            : j.preference === user && (direct || i.commandName === 'safe-space'), inviteError);
+          check(personal
+            ? Object.hasOwn(invites, user) && (!direct || invites[user] === inviteGeneration)
+            : openDesk && String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice, inviteError);
         }
         if (action === 'moderate') check(mod, 'Only configured moderators can respond to the queue.');
         const owner = j.requester === user;
@@ -480,10 +494,15 @@ export class SafeSpace {
         const thread = await server.channels.fetch(j.thread, { force: true });
         check(thread?.type === ChannelType.PrivateThread && thread.parentId === config.parent && thread.guildId === guild && thread.invitable === false,
           'Check the private thread parent and disable member invitations.');
+        if (!j.welcome && i.channelId === thread.id && i.message?.id && i.message.author?.id === i.client?.user?.id &&
+            i.message.embeds?.[0]?.title === '💜 Welcome to your Safe Space') {
+          this.update(j, 'welcome=?', i.message.id);
+          await this.refreshRoster(thread, j.id);
+        }
         if (action === 'close' || action === 'lock' || j.status === 'closing') {
           check((owner && action === 'close') || (mod && ['close','lock'].includes(action)),
             j.status === 'closing' ? 'This space is closing.' : action === 'lock' ? 'Only moderators can lock a space.' : 'Only the requester or a moderator can close this space.');
-          this.update(j, "status='closing', preference=NULL, warning=NULL, support=NULL, assistance=0");
+          this.update(j, "status='closing', preference=NULL, invites='{}', warning=NULL, support=NULL, assistance=0");
           await thread.edit({ locked: true, archived: true });
           if (j.notice) await i.guild.channels.fetch(config.notices).then(ch => ch.messages.delete(j.notice)).catch(() => {});
           this.update(j, "status='closed', closed=?, participants='[]', notice=NULL", new Date().toISOString());
@@ -504,10 +523,12 @@ export class SafeSpace {
           if (decline) {
             await thread.send({ content: '<@' + j.requester + '>', allowedMentions: { parse: [], users: [j.requester] }, embeds: [{ color: 0x9574bd,
               title: '💜 Your Listener can’t join right now',
-              description: 'No one else has been invited. Pick someone privately, or ask the Listener desk after confirming.' }],
-              components: [row(button('retry:' + user + ':' + (j.generation + 1), 'Request Another Listener', 1),
-                button('another:' + j.id + ':' + (j.generation + 1), 'Request Any Listener'))] });
-            this.update(j, 'preference=NULL, generation=generation+1');
+              description: '<@' + user + '> declined. Other invitations are unchanged. You can still ask someone else.' }],
+              components: [row(button('retry:' + user + ':' + j.generation, 'Request Another Listener', 1),
+                button('another:' + j.id + ':' + j.generation, 'Request Any Listener'))] });
+            delete invites[user];
+            this.saveInvites(j, invites);
+            await this.refreshRoster(thread, j.id);
             await i.message.edit({ embeds: [{ color: 0x9574bd, title: 'Invitation declined',
               description: 'The requester has been notified. Thank you for taking care of your boundaries.' }], components: [] }).catch(() => {});
             return await reply('Invitation declined. You haven’t been added to the space.');
@@ -521,7 +542,8 @@ export class SafeSpace {
           check(can(parent, actor, P.SendMessagesInThreads), 'You need Send Messages in Threads in the listening room. Ask staff for help.');
           check(allowedThreadAccess(actor, config, parent), 'Your Manage Threads permission gives you access to all private threads. Only the server owner and configured Safe Space moderators are exempt from this Listener restriction.');
           check(!thread.archived, 'Have a moderator reopen the inactive thread first.');
-          const claim = this.db.prepare("UPDATE safe_requests SET status='joining',participants=? WHERE id=? AND status='open' AND generation=? AND preference IS NOT NULL")
+          check(people.length < 25, 'This space is full.');
+          const claim = this.db.prepare("UPDATE safe_requests SET status='joining',participants=? WHERE id=? AND status='open' AND generation=?")
             .run(JSON.stringify([...people, user]), j.id, j.generation);
           check(claim.changes, 'Another Listener claimed this invitation. Check the desk for other requests.');
           try {
@@ -532,45 +554,80 @@ export class SafeSpace {
             this.update(j, "status='open', participants=?", j.participants);
             throw error;
           }
-          this.update(j, "status='open', preference=NULL, support=NULL, warning=NULL, notice=NULL");
+          delete invites[user];
+          const keepDesk = personal && openDesk;
+          this.update(j, "status='open', invites=?, preference=?, support=NULL, warning=NULL, notice=?",
+            JSON.stringify(invites), keepDesk ? 'any' : null, keepDesk ? j.notice : null);
+          await this.refreshRoster(thread, j.id);
           if (i.message) await i.message.edit({ content: null, embeds: [{ color: 0x469a89, title: '✓ Invitation accepted',
             description: '**Listeners at acceptance:** ' + (people.length + 1), footer: { text: 'Request ' + j.id } }],
             allowedMentions: quiet, components: [] }).catch(() => {});
           return await reply(thread.url);
         }
         const pending = j.preference === 'mods' ? 'Your moderator request is pending. No Listener has been invited.'
-          : j.preference === 'any' ? 'You’re already waiting for an available Listener. Once someone joins, you can request another.'
-          : 'You’re waiting for the specific Listener you invited. No one else has been invited.';
-        if (['another','confirmAnother','retry','retryPick','retryPage'].includes(action)) {
+          : j.preference === 'any' ? 'You’re already waiting for a desk volunteer. You can still invite someone privately.'
+          : 'You have pending private invitations. Open Request another Listener to manage them.';
+        if (['another','confirmAnother','retry','retryPick','retryPage','cancelInvite'].includes(action)) {
           check(owner, 'Only the person who opened this space can invite another Listener.');
+          if (action === 'cancelInvite') {
+            const [target, token] = i.values[0].split(':');
+            check(id === j.id && token, 'This menu is outdated.');
+            if (target === 'any') {
+              check(openDesk && token === String(j.generation), 'That desk request is no longer pending.');
+              this.update(j, 'preference=NULL, notice=NULL, generation=generation+1');
+              if (j.notice) await server.channels.fetch(config.notices).then(ch => ch.messages.delete(j.notice)).catch(() => {});
+            } else {
+              check(invites[target] === token, 'That invitation is no longer pending.');
+              delete invites[target];
+              this.saveInvites(j, invites);
+            }
+            await this.refreshRoster(thread, j.id);
+            return await reply('Cancelled. Other invitations are unchanged.');
+          }
           check(has(actor, config.access), 'You need the Safe Space access role. Ask staff to check your roles.');
-          if (j.preference) return await reply(pending);
-          check(people.length < 25, 'This space already has 25 Listeners.');
-          if (action === 'another' && !id) return await i.editReply({
-            embeds: [{ color: 0x9574bd, title: '💜 Request another Listener',
-              description: 'Choose someone privately or ask the Listener desk. Anyone who joins can read earlier messages. No invitation has been sent.' }],
-            components: [row(button('retry:none:' + j.generation, 'Request a Specific Listener', 1),
-              button('another:' + j.id + ':' + j.generation, 'Request Any Listener'))],
-          });
+          if (j.preference === 'mods') return await reply(pending);
+          const targets = Object.keys(invites);
+          if (action === 'another' && !id) {
+            const options = targets.map(target => ({
+              label: server.members.cache?.get(target)?.displayName || target,
+              description: 'Listener ID: ' + target, value: target + ':' + invites[target],
+            }));
+            if (openDesk) options.push({ label: 'Open Listener desk request', value: 'any:' + j.generation });
+            return await i.editReply({
+              content: openDesk ? pending : null,
+              embeds: [{ color: 0x9574bd, title: '💜 Request another Listener',
+                description: 'Anyone who joins can read earlier messages. New invitations leave existing ones open.' +
+                  (options.length ? ' Selecting a pending invitation below cancels it immediately.' : ''),
+                fields: [roster(j)] }],
+              components: [row(button('retry:none:' + j.generation, 'Request a Specific Listener', 1),
+                { ...button('another:' + j.id + ':' + j.generation, 'Request Any Listener'), disabled: openDesk }),
+                ...(options.length ? [row({ type: 3, custom_id: 'safe:cancelInvite:' + j.id, placeholder: 'Cancel a pending invitation', options })] : [])],
+            });
+          }
+          check(people.length + targets.length + Number(openDesk) < 25, 'All 25 Listener spots are filled or reserved.');
           if (action.startsWith('retry')) {
             const draft = action === 'retry'
-              ? { request: j.id, generation: version, exclude: id, participants: people }
+              ? { request: j.id, generation: version, exclude: id }
               : this.pickers.get(id);
             check(draft?.request === j.id && draft.generation === String(j.generation),
               'This selection expired. Use the latest invitation notice.');
             const { parent } = await validate(i.guild, config);
+            draft.participants = [...people, ...targets];
             if (action !== 'retryPick') return await this.picker(i, config, actor, parent, draft,
               action === 'retry' ? null : id, action === 'retry' ? 0 : Number(version));
             const target = i.values[0];
-            check(target && target !== user && target !== draft.exclude && !people.includes(target));
+            check(target && target !== user && target !== draft.exclude && !draft.participants.includes(target), 'That Listener is already invited, joined or unavailable.');
             const listener = await member(i.guild, target);
             check(this.eligible(listener, config, parent), 'That Listener is no longer available. Please choose another.');
-            try { await this.invite(listener, i.guild, { ...j, generation: j.generation + 1 }); }
+            invites[target] = randomUUID();
+            try { await this.invite(listener, i.guild, { ...j, generation: invites[target] }); }
             catch { return await reply('I couldn’t deliver that DM. No one else was contacted. Please choose another Listener.'); }
-            this.update(j, 'preference=?, generation=generation+1', target);
+            this.saveInvites(j, invites);
             this.pickers.delete(id);
+            await this.refreshRoster(thread, j.id);
             return await reply('💌 Private invitation sent to <@' + target + '>. They’ll appear here if they accept.');
           }
+          if (openDesk) return await reply(pending);
           if (action === 'another' && id) check(id === j.id && version === String(j.generation), 'This invitation notice is outdated.');
           if (action === 'another') return await i.editReply({
             content: 'Everyone in the Listener desk will see your name before joining. One more Listener can join and read earlier messages. Nothing has been posted yet.',
@@ -578,11 +635,12 @@ export class SafeSpace {
           });
           check(id === j.id && version === String(j.generation), 'This confirmation expired. Press Request another Listener again.');
           const { notices } = await validate(i.guild, config);
-          this.update(j, "generation=generation+1, preference='any', support=?, warning=NULL, notice=NULL", 'Additional support');
+          this.update(j, "generation=generation+1, invites=?, preference='any', support=?, warning=NULL, notice=NULL", JSON.stringify(invites), 'Additional support');
           try { await this.notify(notices, this.get(j.id)); } catch (error) {
             this.update(j, 'preference=NULL, support=NULL');
             throw error;
           }
+          await this.refreshRoster(thread, j.id);
           return await reply('One additional Listener may join and see earlier messages.');
         }
         if (action === 'help') {
@@ -593,7 +651,7 @@ export class SafeSpace {
         }
         if (action === 'remove') {
           check(owner || mod, 'Only the requester or a moderator can remove a Listener.');
-          check(people.length, 'No Listener has joined to remove.' + (owner && j.preference ? ' ' + pending : ''));
+          check(people.length, 'No Listener has joined to remove.' + (owner && (j.preference || Object.keys(invites).length) ? ' ' + pending : ''));
           return await i.editReply({ components: [row({ type: 3, custom_id: 'safe:drop', options: people.slice(0, 25).map(value => ({
             label: i.guild.members.cache.get(value)?.displayName ?? value, value,
           })) })] });
@@ -602,8 +660,8 @@ export class SafeSpace {
         const target = action === 'leave' ? user : i.values[0];
         check(people.includes(target), 'This Listener is not in the space. Only joined Listeners can leave; requesters can use Close Safe Space.');
         await thread.members.remove(target).catch(e => { if (e.code !== 10007) throw e; });
-        if (j.notice) await i.guild.channels.fetch(config.notices).then(ch => ch.messages.delete(j.notice)).catch(() => {});
-        this.update(j, "participants=?, status='open', preference=NULL, warning=NULL, support=NULL, notice=NULL", JSON.stringify(people.filter(x => x !== target)));
+        this.update(j, "participants=?, status='open'", JSON.stringify(people.filter(x => x !== target)));
+        await this.refreshRoster(thread, j.id);
         return await reply('Listener removed. Prior messages remain in Discord.');
       } finally {
         this.busy.delete(guild);
@@ -614,6 +672,21 @@ export class SafeSpace {
       if (i.deferred) await i.editReply({ content, components: [], embeds: [] }).catch(() => {});
       else if (!i.replied) await i.reply({ content, ...privateReply }).catch(() => {});
     }
+  }
+
+  saveInvites(j, invites) {
+    this.update(j, "invites=?, preference=CASE WHEN preference='any' THEN preference ELSE NULL END", JSON.stringify(invites));
+  }
+
+  async refreshRoster(thread, id) {
+    const j = this.get(id);
+    if (!j?.welcome || j.closed) return;
+    try {
+      const msg = await thread.messages.fetch(j.welcome);
+      const embed = msg.embeds[0].toJSON();
+      embed.fields = [...embed.fields.filter(f => f.name !== '💜 Listeners'), roster(j)];
+      await msg.edit({ embeds: [embed], allowedMentions: quiet });
+    } catch { console.warn('Could not refresh Safe Space welcome roster.'); }
   }
 
   get(id) {
@@ -719,17 +792,19 @@ export class SafeSpace {
       check(thread.type === ChannelType.PrivateThread && thread.invitable === false);
       this.db.prepare(`INSERT INTO safe_requests (id,guild,thread,requester,status,created,preference,support,warning)
         VALUES (?,?,?,?,'open',?,?,?,?)`).run(id, c.guild, thread.id, actor.id, new Date().toISOString(), pref, kind, warnings.join(', '));
-      await thread.send({ ...controls, embeds: [{
+      const welcome = await thread.send({ ...controls, embeds: [{
         color: 0x9574bd, title: '💜 Welcome to your Safe Space',
         description: 'Share only what you feel comfortable sharing. Listeners are volunteers, not professionals.',
         fields: [
           { name: '🌿 Requested support', value: kind },
+          roster(this.get(id)),
           { name: '🔒 Who can read this?', value: 'Participants, administrators and anyone with Manage Threads. New participants can read earlier messages. Please keep this conversation private.' },
           { name: '🫂 Your choices', value: 'The requester can invite or remove a Listener, or close the space. Listeners can leave. Either can ask for moderator help.' },
           { name: '🛡️ Moderation', value: 'Moderators can remove participants, lock or close this space. Closing locks and archives the thread. It **doesn’t delete** the conversation.' },
         ],
         footer: { text: 'If this thread goes inactive, reopen it to use the buttons.' },
       }] });
+      if (welcome?.id) this.update(this.get(id), 'welcome=?', welcome.id);
       await thread.members.add(actor.id);
       const j = this.get(id);
       if (pref === 'any') await this.notify(notices, j);

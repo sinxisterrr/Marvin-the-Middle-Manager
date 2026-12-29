@@ -90,7 +90,8 @@ for (const specific of [true, false]) {
     await click(next.custom_id);
     await click(next.custom_id);
     assert.equal(desk.length + sent.length, 1);
-    assert.equal(safe.get('abc').preference, specific ? 'b' : 'any');
+    assert.equal(safe.get('abc').preference, specific ? null : 'any');
+    assert.deepEqual(Object.keys(JSON.parse(safe.get('abc').invites)), specific ? ['b'] : []);
     if (specific) {
       assert.equal(sent[0][0], 'b');
       assert.match(JSON.stringify(sent), /Grief/);
@@ -410,6 +411,57 @@ test('welcome private picker excludes assigned Listeners and invites only the se
   await safe.handle({ ...interaction('b'), customId: sent[0][1].components[0].components[0].custom_id,
     inGuild: () => false, guild: null, guildId: null, client: { guilds: { fetch: async () => guild } } });
   assert.deepEqual(added, ['a','b']);
+});
+
+test('concurrent invites survive restart, cancellation, replay, acceptance and leaving', async t => {
+  const { safe, interaction, thread, db, added } = fixture(t);
+  const guild = interaction('owner').guild;
+  const fetch = guild.members.fetch;
+  const sent = [], rosters = [];
+  db.exec("UPDATE safe_requests SET welcome='welcome'; INSERT INTO safe_available VALUES ('g','c')");
+  thread.messages = { fetch: async () => ({
+    embeds: [{ toJSON: () => ({ fields: [] }) }],
+    edit: async payload => rosters.push(payload.embeds[0].fields[0].value),
+  }) };
+  guild.members.fetch = async opts => Object.assign(await fetch(opts), {
+    displayName: opts.user, send: async payload => sent.push(payload.components[0].components[0].custom_id),
+  });
+  const menu = async () => {
+    const ask = interaction('owner', 'another');
+    await safe.handle(ask);
+    return ask.result.components;
+  };
+  const invite = async target => {
+    const pick = { ...interaction('owner','another'), customId: (await menu())[0].components[0].custom_id };
+    await safe.handle(pick);
+    const select = pick.result.components[0].components[0];
+    if (target === 'b') assert.deepEqual(select.options.map(o => o.value), ['b','c']);
+    await safe.handle({ ...interaction('owner','another'), customId: select.custom_id, values: [target] });
+  };
+  await invite('a');
+  await invite('b');
+  assert.match(rosters.at(-1), /<@a>.*Invited.*\n.*<@b>.*Invited.*\n.*Open request/);
+  const cancel = (await menu())[1].components[0];
+  const click = user => ({ ...interaction(user,'another'), customId: cancel.custom_id, values: [cancel.options[0].value] });
+  await safe.handle(click('b'));
+  assert.equal(Object.keys(JSON.parse(safe.get('abc').invites)).length, 2);
+  await safe.handle(click('owner'));
+  assert.deepEqual(Object.keys(JSON.parse(safe.get('abc').invites)), ['b']);
+  await invite('a');
+  await safe.handle(click('owner'));
+  const restarted = new SafeSpace({}, db);
+  const accept = (user, n) => restarted.handle({ ...interaction(user), customId: sent[n], inGuild: () => false,
+    guildId: null, guild: null, client: { guilds: { fetch: async () => guild } } });
+  await accept('a', 0);
+  assert.deepEqual(added, []);
+  await accept('b', 1);
+  assert.equal(safe.get('abc').notice, 'msg');
+  await restarted.handle(interaction('b','leave'));
+  await restarted.handle(interaction('c'));
+  await accept('a', 2);
+  assert.deepEqual(added, ['b','c','a']);
+  assert.match(rosters.at(-1), /<@c>.*Joined.*\n.*<@a>.*Joined/);
+  assert.doesNotMatch(rosters.at(-1), /Invited|Open request/);
 });
 
 test('pending invitation is explained without replacing it', async t => {

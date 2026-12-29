@@ -105,6 +105,9 @@ export function openDatabase(filename) {
   if (!jobColumns.includes('recurrence_anchor_day')) db.exec('ALTER TABLE scheduled_jobs ADD COLUMN recurrence_anchor_day INTEGER');
   if (!jobColumns.includes('recurrence_anchor_month')) db.exec('ALTER TABLE scheduled_jobs ADD COLUMN recurrence_anchor_month INTEGER');
   migrateMultipleNominations(db);
+  const spaceColumns = db.prepare('PRAGMA table_info(safe_requests)').all().map(c => c.name);
+  if (!spaceColumns.includes('invites')) db.exec("ALTER TABLE safe_requests ADD COLUMN invites TEXT NOT NULL DEFAULT '{}'");
+  if (!spaceColumns.includes('welcome')) db.exec('ALTER TABLE safe_requests ADD COLUMN welcome TEXT');
   return db;
 }
 
