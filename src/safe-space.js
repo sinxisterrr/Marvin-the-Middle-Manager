@@ -546,9 +546,15 @@ export class SafeSpace {
           check(has(actor, config.access), 'You need the Safe Space access role. Ask staff to check your roles.');
           if (j.preference) return await reply(pending);
           check(people.length < 25, 'This space already has 25 Listeners.');
+          if (action === 'another' && !id) return await i.editReply({
+            embeds: [{ color: 0x9574bd, title: '💜 Request another Listener',
+              description: 'Choose someone privately or ask the Listener desk. Anyone who joins can read earlier messages. No invitation has been sent.' }],
+            components: [row(button('retry:none:' + j.generation, 'Request a Specific Listener', 1),
+              button('another:' + j.id + ':' + j.generation, 'Request Any Listener'))],
+          });
           if (action.startsWith('retry')) {
             const draft = action === 'retry'
-              ? { request: j.id, generation: version, exclude: id }
+              ? { request: j.id, generation: version, exclude: id, participants: people }
               : this.pickers.get(id);
             check(draft?.request === j.id && draft.generation === String(j.generation),
               'This selection expired. Use the latest invitation notice.');
@@ -559,9 +565,9 @@ export class SafeSpace {
             check(target && target !== user && target !== draft.exclude && !people.includes(target));
             const listener = await member(i.guild, target);
             check(this.eligible(listener, config, parent), 'That Listener is no longer available. Please choose another.');
-            try { await this.invite(listener, i.guild, j); }
+            try { await this.invite(listener, i.guild, { ...j, generation: j.generation + 1 }); }
             catch { return await reply('I couldn’t deliver that DM. No one else was contacted. Please choose another Listener.'); }
-            this.update(j, 'preference=?', target);
+            this.update(j, 'preference=?, generation=generation+1', target);
             this.pickers.delete(id);
             return await reply('💌 Private invitation sent to <@' + target + '>. They’ll appear here if they accept.');
           }
@@ -658,7 +664,7 @@ export class SafeSpace {
     const options = [];
     const candidates = this.db.prepare('SELECT user FROM safe_available WHERE guild=? AND user<>? ORDER BY user').all(c.guild, actor.id);
     for (const { user } of candidates) {
-      if (user === draft.exclude) continue;
+      if (user === draft.exclude || draft.participants?.includes(user)) continue;
       const person = await member(i.guild, user).catch(error => { if (error.code !== 10007) throw error; });
       if (person && this.eligible(person, c, parent))
         options.push({ label: person.displayName, description: '@' + person.user.username, value: person.id });

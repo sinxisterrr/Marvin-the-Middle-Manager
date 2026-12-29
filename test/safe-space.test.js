@@ -202,9 +202,13 @@ test('additional open requests only identify the requester after confirmation', 
   const posts = [];
   desk.send = async post => { posts.push(post); return { id: 'extra' }; };
   await safe.handle(ask);
-  assert.match(ask.result.content, /see your name/);
+  const choices = ask.result.components[0].components;
+  assert.deepEqual(choices.map(b => b.label), ['Request a Specific Listener', 'Request Any Listener']);
+  const any = { ...interaction('owner','another'), customId: choices[1].custom_id };
+  await safe.handle(any);
+  assert.match(any.result.content, /see your name/);
   assert.equal(posts.length, 0);
-  const customId = ask.result.components[0].components[0].custom_id;
+  const customId = any.result.components[0].components[0].custom_id;
   await safe.handle({ ...interaction('owner','another'), customId });
   assert.equal(posts.length, 1);
   assert.match(posts[0].embeds[0].description, /<@owner>/);
@@ -382,6 +386,30 @@ test('desk survives restart, checks role and requires owner opt-in', async t => 
   await click('on');
   await safe.handle(interaction('sin'));
   assert.deepEqual(added, ['sin']);
+});
+
+test('welcome private picker excludes assigned Listeners and invites only the selection', async t => {
+  const { safe, interaction, added } = fixture(t);
+  await safe.handle(interaction('a'));
+  const ask = interaction('owner', 'another');
+  const guild = ask.guild;
+  const fetch = guild.members.fetch;
+  const sent = [];
+  guild.members.fetch = async opts => Object.assign(await fetch(opts), {
+    displayName: opts.user, send: async payload => sent.push([opts.user, payload]),
+  });
+  await safe.handle(ask);
+  const pick = { ...interaction('owner','another'), customId: ask.result.components[0].components[0].custom_id };
+  await safe.handle(pick);
+  const menu = pick.result.components[0].components[0];
+  assert.deepEqual(menu.options.map(o => o.value), ['b']);
+  assert.equal(sent.length, 0);
+  await safe.handle({ ...interaction('owner','another'), customId: menu.custom_id, values: ['b'] });
+  assert.deepEqual(sent.map(([user]) => user), ['b']);
+  assert.deepEqual(added, ['a']);
+  await safe.handle({ ...interaction('b'), customId: sent[0][1].components[0].components[0].custom_id,
+    inGuild: () => false, guild: null, guildId: null, client: { guilds: { fetch: async () => guild } } });
+  assert.deepEqual(added, ['a','b']);
 });
 
 test('pending invitation is explained without replacing it', async t => {
