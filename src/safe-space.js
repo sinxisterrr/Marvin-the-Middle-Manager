@@ -3,6 +3,19 @@ import { ChannelType, MessageFlags, PermissionFlagsBits as P } from 'discord.js'
 
 const privateReply = { flags: MessageFlags.Ephemeral };
 const quiet = { parse: [] };
+const handbook = {
+  title: '📖 Listener Handbook', color: 0x9574bd,
+  description: 'You’re here to listen, not to fix everything. A good first question is “Would you like me to just listen, or would ideas help?”',
+  fields: [
+    { name: '🌿 Before you join', value: 'Check the support request and content warnings. If you know the person and there’s tension, or you don’t have the energy today, it’s okay to pass.' },
+    { name: '💜 Let them lead', value: 'Listen without judgment. Ask before giving advice. Don’t press for details, diagnose, or move the conversation into DMs.' },
+    { name: '🔒 Respect their privacy', value: 'Don’t share screenshots or repeat their story. Don’t promise secrecy: new participants can read earlier messages, and administrators and people with Manage Threads can access the space.' },
+    { name: '🛡️ When to ask for help', value: 'If someone discloses abuse, mentions self-harm, crosses a boundary or needs more help than you can give, tap **Request moderator assistance** in the thread. Share only what staff need to help.' },
+    { name: 'If someone is in immediate danger', value: 'Encourage them to contact local emergency services and someone nearby they trust. Don’t wait for a Discord response. Moderators aren’t emergency responders.' },
+    { name: '🫂 Stepping away', value: '“I need to step away now. Would you like help requesting another Listener?” Use **Leave Safe Space** to leave. Switching to **Unavailable** in **My Tools** only pauses new requests.' },
+  ],
+  footer: { text: 'Safe Space • Your boundaries matter, too.' },
+};
 const pingModes = new Map([['off','Off'], ['help','Assistance only'], ['all','All moderator requests']]);
 function pingPanel(mode) {
   return { allowedMentions: quiet, embeds: [{ title: '🛡️ Moderator role pings', color: 0x9574bd,
@@ -247,13 +260,14 @@ export class SafeSpace {
           ],
           footer: { text: 'Safe Space • It’s okay to take a break, too.' },
         }],
-        components: [row(button('desk:tools', 'My Tools', 1))],
+        components: [row(button('desk:tools', 'My Tools', 1), button('desk:handbook', '📖 Listener Handbook'))],
         allowedMentions: quiet,
     };
     if (!msg) {
       msg = await desk.send(settings);
       this.db.prepare('INSERT OR REPLACE INTO safe_desk VALUES (?,?,?)').run(c.guild, desk.id, msg.id);
-    } else if (msg.edit && (msg.content || msg.embeds?.[0]?.title !== settings.embeds[0].title)) {
+    } else if (msg.edit && (msg.content || msg.embeds?.[0]?.title !== settings.embeds[0].title ||
+        !msg.components?.[0]?.components?.some(b => (b.customId ?? b.custom_id) === 'safe:desk:handbook'))) {
       await msg.edit({ ...settings, content: null });
     }
     if (!msg.pinned) await msg.pin();
@@ -408,11 +422,12 @@ export class SafeSpace {
           return await i.editReply({ content: count ? 'Moderator Queue (' + count + ') · Oldest 20 first' : 'No requests are waiting.',
             components: count ? [menu] : [] });
         }
-        if (action === 'desk' && id === 'tools') {
+        if (action === 'desk' && ['tools', 'handbook'].includes(id)) {
           check(i.channelId === config.notices && this.db.prepare('SELECT 1 FROM safe_desk WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id),
             'Use the current pinned Listener settings.');
           const listener = has(actor, config.listener);
           check(listener || mod, 'These tools require a Listener or configured moderator role.');
+          if (id === 'handbook') return await i.editReply({ embeds: [handbook], allowedMentions: quiet });
           return await i.editReply(this.tools(config, actor, mod));
         }
         if (action === 'toggle' || action === 'queue') {

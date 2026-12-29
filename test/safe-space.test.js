@@ -333,6 +333,23 @@ test('private desk tools restrict open spaces and every page to current moderato
   assert.match((await click('spaces:1')).content, /Only configured/);
 });
 
+test('handbook opens privately from the current pin for Listeners and moderators only', async t => {
+  const { db, interaction, safe } = fixture(t);
+  db.exec("INSERT INTO safe_desk VALUES ('g','notices','settings')");
+  const click = async (role, pin = 'settings') => {
+    const i = interaction('a', 'desk:handbook');
+    i.guild.members.fetch = async () => ({ id: 'a', user: { bot: false }, roles: { cache: new Set([role]) } });
+    i.channelId = 'notices';
+    i.message.id = pin;
+    await safe.handle(i);
+    assert.equal(i.deferred, true);
+    return i.result;
+  };
+  for (const role of ['listener','mod']) assert.match((await click(role)).embeds[0].title, /Listener Handbook/);
+  assert.match((await click('access')).content, /require/);
+  assert.match((await click('listener', 'old')).content, /current pinned/);
+});
+
 test('Listener desk upgrades the existing text pin once', async t => {
   const { db, interaction, safe } = fixture(t);
   const guild = interaction('a').guild;
@@ -351,6 +368,11 @@ test('Listener desk upgrades the existing text pin once', async t => {
   assert.equal(msg.content, null);
   assert.equal(msg.embeds[0].title, '💜 Listener settings');
   assert.match(msg.components[0].components[0].custom_id, /desk:tools$/);
+  assert.equal(msg.components[0].components[1].custom_id, 'safe:desk:handbook');
+  msg.components = [{ components: [{ customId: 'safe:desk:tools' }] }];
+  await safe.pinDesk(guild, config);
+  assert.equal(edits, 2);
+  assert.equal(msg.components[0].components[1].custom_id, 'safe:desk:handbook');
 });
 
 test('desk survives restart, checks role and requires owner opt-in', async t => {
