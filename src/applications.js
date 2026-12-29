@@ -290,6 +290,11 @@ export class Applications {
           const desk = await this.staff(guild,c);
           const notice = privateData(reviewCard(user,draft ? 'Pending review' : 'Follow-up received',draft ? amber : mint),
             [row(b('view','View privately',1),b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))]);
+          if (draft && this.db.prepare("SELECT 1 FROM safe_ping_panel WHERE guild=? AND channel=? AND mode='all'").get(c.guild,desk.id)) {
+            const roles = c.moderator.split(',');
+            notice.content = roles.map(id => '<@&' + id + '>').join(' ') + ' A new Listener application is ready for review.';
+            notice.allowedMentions = { parse: [], roles };
+          }
           if (!draft && data.reviewer && data.reviewer !== user) {
             const reviewer = await fetchMember(guild,data.reviewer).catch(()=>null);
             if (reviewer && (reviewer.permissions.has(P.Administrator) || c.moderator.split(',').some(id=>has(reviewer,id))) &&

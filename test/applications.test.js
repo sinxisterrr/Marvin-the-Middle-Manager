@@ -123,6 +123,23 @@ test('existing application pin upgrades once and keeps its application button',a
   assert.equal(edits[0].components[0].components[0].custom_id,'apply:g:open');
 });
 
+test('new applications ping configured roles only for all mode in this staff channel',async t=>{
+  for (const [mode,channel] of [['off','staff'],['help','staff'],['all','old'],['all','staff']]) {
+    const {db,submit,posts,click}=setup(t);
+    db.exec("UPDATE safe_config SET moderator='mod,second'");
+    db.prepare("INSERT INTO safe_ping_panel VALUES ('g',?,'pin',?)").run(channel,mode);
+    const key=await submit();
+    assert.equal(posts.length,1);
+    if (mode==='all' && channel==='staff') {
+      assert.deepEqual(posts[0].allowedMentions,{parse:[],roles:['mod','second']});
+      assert.match(posts[0].content,/^<@&mod> <@&second>/);
+      await click((await click(key+'ask','mod')).custom_id,'mod');
+      await click((await click(key+'answer')).custom_id);
+      assert.deepEqual(posts[1].allowedMentions,{parse:[],users:['mod']});
+    } else assert.deepEqual(posts[0].allowedMentions,{parse:[]});
+  }
+});
+
 test('a reviewer losing their role does not get pinged or block delivery',async t=>{
   const {app,posts,click,submit,get}=setup(t);
   const key=await submit();

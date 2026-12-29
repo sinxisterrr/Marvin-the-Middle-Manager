@@ -6,7 +6,7 @@ const quiet = { parse: [] };
 const pingModes = new Map([['off','Off'], ['help','Assistance only'], ['all','All moderator requests']]);
 function pingPanel(mode) {
   return { allowedMentions: quiet, embeds: [{ title: '🛡️ Moderator role pings', color: 0x9574bd,
-    description: '**Current setting: ' + pingModes.get(mode) + '**\nStaff alerts always appear here. Administrators choose when to ping the configured moderator roles.\n\n**Assistance only** · Help requested inside a space.\n**All moderator requests** · Also includes new moderator-only spaces.' }],
+    description: '**Current setting: ' + pingModes.get(mode) + '**\nStaff alerts always appear here. Administrators choose when to ping the configured moderator roles.\n\n**Assistance only** · Help requested inside a space.\n**All moderator requests** · Also includes new moderator-only spaces and new Listener applications.' }],
     components: [row(...Array.from(pingModes, ([key, label]) => button('pings:' + key, label, key === mode ? 3 : 2)))] };
 }
 const waiting = "FROM safe_requests WHERE guild=? AND closed IS NULL AND status='open' AND (preference='mods' OR assistance=1)";
@@ -143,6 +143,7 @@ export class SafeSpace {
       msg = await ch.send(pingPanel(mode));
       this.db.prepare('INSERT OR REPLACE INTO safe_ping_panel VALUES (?,?,?,?)').run(c.guild, dest.channel, msg.id, mode);
     }
+    if (old && msg.embeds?.[0]?.description?.endsWith('new moderator-only spaces.')) await msg.edit(pingPanel(old.mode));
     if (!msg.pinned) await msg.pin();
   }
 
