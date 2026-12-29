@@ -55,6 +55,9 @@ const check = (ok, message = 'This control is unavailable to you or the request 
 class SafeError extends Error {}
 const can = (channel, member, ...permissions) => channel.permissionsFor(member)?.has(permissions);
 const has = (member, id) => member.roles.cache.has(id);
+const isModerator = (person, config) => config.moderator.split(',').some(role => has(person, role));
+const allowedThreadAccess = (person, config, parent) =>
+  person.guild?.ownerId === person.id || isModerator(person, config) || !can(parent, person, P.ManageThreads);
 const member = (g, user) => g.members.fetch({ user, force: true });
 const read = [P.ViewChannel, P.ReadMessageHistory];
 const speak = [...read, P.SendMessagesInThreads];
@@ -367,7 +370,7 @@ export class SafeSpace {
           return await reply('Safe Space and Listener settings pinned. Moderators: open My Tools → Moderator Queue for private requests.');
         }
         check(config, 'Ask an administrator to configure Safe Space first.');
-        const mod = config.moderator.split(',').some(role => has(actor, role));
+        const mod = isModerator(actor, config);
         if (action === 'pings') {
           check(actor.permissions?.has(P.Administrator), 'Only administrators can change moderator role pings.');
           check(pingModes.has(id) && this.db.prepare('SELECT 1 FROM safe_ping_panel p JOIN safe_alerts a USING(guild,channel) WHERE guild=? AND channel=? AND message=?').get(guild, i.channelId, i.message.id),
@@ -501,7 +504,7 @@ export class SafeSpace {
           check(can(parent, actor, P.ViewChannel), 'You can’t view the listening room. Ask staff for access.');
           check(can(parent, actor, P.ReadMessageHistory), 'You need Read Message History in the listening room. Ask staff for help.');
           check(can(parent, actor, P.SendMessagesInThreads), 'You need Send Messages in Threads in the listening room. Ask staff for help.');
-          check(actor.guild?.ownerId === user || !can(parent, actor, P.ManageThreads), 'Your Manage Threads permission gives you access to all private threads. Only the server owner is exempt from this Listener restriction.');
+          check(allowedThreadAccess(actor, config, parent), 'Your Manage Threads permission gives you access to all private threads. Only the server owner and configured Safe Space moderators are exempt from this Listener restriction.');
           check(!thread.archived, 'Have a moderator reopen the inactive thread first.');
           const claim = this.db.prepare("UPDATE safe_requests SET status='joining',participants=? WHERE id=? AND status='open' AND generation=? AND preference IS NOT NULL")
             .run(JSON.stringify([...people, user]), j.id, j.generation);
@@ -582,7 +585,7 @@ export class SafeSpace {
 
   eligible(person, c, parent) {
     return !person.user.bot && has(person, c.listener) && can(parent, person, ...speak) &&
-      (person.guild?.ownerId === person.id || !can(parent, person, P.ManageThreads)) &&
+      allowedThreadAccess(person, c, parent) &&
       this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(c.guild, person.id);
   }
 

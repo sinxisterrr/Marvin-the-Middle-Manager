@@ -39,6 +39,26 @@ function fixture(t) {
   return { db, thread, added, interaction, safe: new SafeSpace({}, db) };
 }
 
+test('available moderator Listeners with Manage Threads can be picked and join', async t => {
+  const { safe, interaction, added, db } = fixture(t);
+  const join = interaction('a');
+  const parent = await join.guild.channels.fetch('parent');
+  const permissions = parent.permissionsFor;
+  parent.permissionsFor = person => person.id === 'a' ? { has: () => true } : permissions(person);
+  const fetch = join.guild.members.fetch;
+  const actor = await fetch({ user: 'a' });
+  join.guild.members.fetch = async opts => opts.user === 'a' ? actor : fetch(opts);
+  const config = db.prepare('SELECT * FROM safe_config').get();
+  assert.ok(!safe.eligible(actor, config, parent));
+  actor.roles.cache.add('mod');
+  assert.ok(safe.eligible(actor, config, parent));
+  actor.roles.cache.delete('listener');
+  assert.ok(!safe.eligible(actor, config, parent));
+  actor.roles.cache.add('listener');
+  await safe.handle(join);
+  assert.deepEqual(added, ['a']);
+});
+
 test('specific picker filters roles, pages, and rechecks eligibility before creating a space', async t => {
   const { safe, db, interaction } = fixture(t);
   const make = action => ({ ...interaction('owner', action), channelId: 'panel', message: { id: 'panel-id' },
