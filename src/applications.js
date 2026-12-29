@@ -288,8 +288,17 @@ export class Applications {
             (action === 'answerSave' && form.state === 'follow')) {
           if (action === 'answerSave') data.answer = input('note');
           const desk = await this.staff(guild,c);
-          const message = await desk.send(privateData(reviewCard(user,draft ? 'Pending review' : 'Follow-up received',draft ? amber : mint),
-            [row(b('view','View privately',1),b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))]));
+          const notice = privateData(reviewCard(user,draft ? 'Pending review' : 'Follow-up received',draft ? amber : mint),
+            [row(b('view','View privately',1),b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))]);
+          if (!draft && data.reviewer && data.reviewer !== user) {
+            const reviewer = await fetchMember(guild,data.reviewer).catch(()=>null);
+            if (reviewer && (reviewer.permissions.has(P.Administrator) || c.moderator.split(',').some(id=>has(reviewer,id))) &&
+                desk.permissionsFor(reviewer)?.has([P.ViewChannel,P.ReadMessageHistory])) {
+              notice.content = '<@' + data.reviewer + '> Your follow-up has a reply.';
+              notice.allowedMentions = { parse: [], users: [data.reviewer] };
+            }
+          }
+          const message = await desk.send(notice);
           this.retire(data);
           data.notice = message.id;
           data.channel = desk.id;
@@ -298,6 +307,7 @@ export class Applications {
         }
         if (action === 'askSave' && form.state === 'pending') {
           data.question = input('note');
+          data.reviewer = i.user.id;
           data.answer = null;
           save('follow');
           await i.guild.channels.fetch(data.channel).then(ch=>ch.messages.edit(data.notice, {content:null,embeds:[reviewCard(user,'Awaiting reply',purple)],allowedMentions:quiet})).catch(()=>{});

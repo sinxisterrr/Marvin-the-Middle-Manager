@@ -8,7 +8,7 @@ function setup(t) {
   t.after(()=>db.close());
   const roles=new Set(['applicant']);
   const posts=[], dms=[];
-  const desk={id:'staff',send:async payload=>{posts.push(payload);return {id:String(posts.length)};},
+  const desk={id:'staff',permissionsFor:()=>({has:()=>true}),send:async payload=>{posts.push(payload);return {id:String(posts.length)};},
     messages:{delete:async()=>{},edit:async()=>{}}};
   const guild={id:'g',name:'test',roles:{fetch:async()=>new Map(['listener','access'].map(id=>[id,{editable:true,permissions:{has:()=>false}}]))},
     channels:{fetch:async()=>desk}};
@@ -90,6 +90,7 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   assert.match(dms[0].embeds[0].title,/lend an ear/);
   assert.equal(dms[0].embeds[0].fields.length,3);
   assert.match(posts[0].embeds[0].description,/Pending review/);
+  assert.equal(posts[0].content,undefined);
   assert.doesNotMatch(JSON.stringify(posts),/private reply/);
   assert.ok((await click(key+'view','mod')).embeds.length);
   assert.match((await click(key+'approve','mod')).embeds[0].description,/Administrator/);
@@ -99,6 +100,8 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   await click((await click(key+'answer')).custom_id);
   assert.equal(get().state,'pending');
   assert.match(posts.at(-1).embeds[0].description,/Follow-up received/);
+  assert.match(posts.at(-1).content,/^<@mod>/);
+  assert.deepEqual(posts.at(-1).allowedMentions,{parse:[],users:['mod']});
   assert.doesNotMatch(JSON.stringify(posts),/private reply/);
   const decision=await click(key+'approve','admin');
   await click(decision.components[0].components[0].custom_id,'admin');
@@ -118,6 +121,17 @@ test('existing application pin upgrades once and keeps its application button',a
   assert.equal(edits.length,1);
   assert.equal(edits[0].content,null);
   assert.equal(edits[0].components[0].components[0].custom_id,'apply:g:open');
+});
+
+test('a reviewer losing their role does not get pinged or block delivery',async t=>{
+  const {app,posts,click,submit,get}=setup(t);
+  const key=await submit();
+  await click((await click(key+'ask','mod')).custom_id,'mod');
+  app.db.exec("UPDATE safe_config SET moderator='replacement'");
+  await click((await click(key+'answer')).custom_id);
+  assert.equal(get().state,'pending');
+  assert.equal(posts.at(-1).content,undefined);
+  assert.deepEqual(posts.at(-1).allowedMentions,{parse:[]});
 });
 
 test('closed DMs allow fallback, no duplicate draft, and withdrawal clears data',async t=>{
