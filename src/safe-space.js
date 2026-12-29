@@ -162,9 +162,40 @@ export class SafeSpace {
     }
   }
 
+  async threadDeleted(guild, thread) {
+    const request = this.db.prepare('SELECT id, notice FROM safe_requests WHERE guild=? AND thread=? AND closed IS NULL').get(guild.id, thread);
+    if (!request) return;
+    this.db.prepare(`UPDATE safe_requests SET status='closed', closed=?, participants='[]',
+      preference=NULL, support=NULL, warning=NULL, assistance=0, notice=NULL WHERE guild=? AND id=?`)
+      .run(new Date().toISOString(), guild.id, request.id);
+    const config = this.db.prepare('SELECT notices FROM safe_config WHERE guild=?').get(guild.id);
+    if (request.notice && config) {
+      await guild.channels.fetch(config.notices).then(ch => ch.messages.delete(request.notice)).catch(() => {});
+    }
+  }
+
+  async stillExists(guild, thread) {
+    try {
+      await guild.channels.fetch(thread, { force: true });
+      return true;
+    } catch (error) {
+      // Only Unknown Channel confirms deletion. Missing Access and outages do not.
+      if (error.code !== 10003) return true;
+      await this.threadDeleted(guild, thread);
+      return false;
+    }
+  }
+
+  async reconcile(guild) {
+    const rows = this.db.prepare('SELECT thread FROM safe_requests WHERE guild=? AND closed IS NULL').all(guild.id);
+    for (let n = 0; n < rows.length; n += 5)
+      await Promise.all(rows.slice(n,n+5).map(r => this.stillExists(guild,r.thread)));
+  }
+
   async restoreDesks(client) {
     for (const c of this.db.prepare('SELECT * FROM safe_config').all()) {
       const guild = client.guilds.cache.get(c.guild);
+      if (guild) await this.reconcile(guild);
       if (guild) await this.pinStaff(guild, c).catch(() => console.warn('Check staff desk pin permissions for guild', c.guild));
       if (guild) await this.pinDesk(guild, c).catch(() => console.warn('Check Listener desk pin permissions for guild', c.guild));
       if (guild) await this.refreshPanel(guild, c).catch(() => console.warn('Could not refresh Safe Space panel for guild', c.guild));
@@ -361,6 +392,7 @@ export class SafeSpace {
         }
         if (action === 'spaces') {
           check(mod && i.channelId === config.notices, 'Only configured moderators can view open spaces from the Listener desk.');
+          await this.reconcile(i.guild);
           const spaces = this.db.prepare("SELECT id, thread FROM safe_requests WHERE guild=? AND closed IS NULL AND status IN ('open','joining') ORDER BY created DESC, id").all(guild);
           const last = Math.max(0, Math.ceil(spaces.length / 12) - 1);
           const page = Math.min(last, Math.max(0, Number.parseInt(id, 10) || 0));
@@ -596,7 +628,7 @@ export class SafeSpace {
     if (pref !== 'any' && pref !== 'mods')
       check(this.eligible(await member(i.guild, pref), c, parent), 'That Listener is not available. Choose another or try again later.');
     const prior = this.db.prepare('SELECT thread FROM safe_requests WHERE guild=? AND requester=? AND closed IS NULL').get(c.guild, actor.id);
-    if (prior) return i.editReply('You already have a space. Ask staff if you need help: https://discord.com/channels/' + c.guild + '/' + prior.thread);
+    if (prior && await this.stillExists(i.guild, prior.thread)) return i.editReply('You already have a space. Ask staff if you need help: https://discord.com/channels/' + c.guild + '/' + prior.thread);
     if (key) this.pickers.delete(key);
     const id = randomUUID().slice(0, 12);
     const thread = await parent.threads.create({ name: 'Space ' + id, type: ChannelType.PrivateThread, invitable: false });

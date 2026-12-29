@@ -178,6 +178,40 @@ test('notice warning identifies the visible role and channel', async t => {
     panel: 'panel', parent: 'parent', notices: 'notices' }), /<@&access> can view <#notices>/);
 });
 
+test('deleted thread closes once, clears private details and releases the requester', async t => {
+  const { db, safe, interaction } = fixture(t);
+  const { guild } = interaction('a');
+  const deleted = [];
+  (await guild.channels.fetch('notices')).messages = {delete: async id => deleted.push(id)};
+  db.exec("UPDATE safe_requests SET warning='Grief', support='Advice', assistance=1");
+  await safe.threadDeleted(guild,'unrelated');
+  assert.equal(safe.get('abc').status,'open');
+  await safe.threadDeleted(guild,'thread');
+  await safe.threadDeleted(guild,'thread');
+  const r = safe.get('abc');
+  assert.ok(r.closed);
+  assert.equal(r.status,'closed');
+  assert.deepEqual([r.warning,r.support,r.preference,r.notice,r.assistance],[null,null,null,null,0]);
+  assert.deepEqual(deleted,['msg']);
+  db.exec("INSERT INTO safe_requests (id,guild,thread,requester,status,created) VALUES ('new','g','next','owner','open','now')");
+});
+
+test('open spaces refresh only drops confirmed missing threads', async t => {
+  const { safe, interaction, thread } = fixture(t);
+  const i = interaction('mod','spaces:0');
+  i.channelId = 'notices';
+  i.guild.members.fetch = async () => ({user:{bot:false},roles:{cache:new Set(['mod'])}});
+  thread.archived = true;
+  await safe.reconcile(i.guild);
+  assert.equal(safe.get('abc').status,'open');
+  for (const code of [50001, 503, 10003]) {
+    i.guild.channels.fetch = async () => { throw Object.assign(new Error(), {code}); };
+    await safe.handle(i);
+    assert.equal(safe.get('abc').status, code === 10003 ? 'closed' : 'open');
+  }
+  assert.match(i.result.content,/No spaces are open/);
+});
+
 test('private desk tools restrict open spaces and every page to current moderator roles', async t => {
   const { db, interaction, safe } = fixture(t);
   db.exec("INSERT INTO safe_desk VALUES ('g','notices','settings'); UPDATE safe_config SET moderator='other,mod'");

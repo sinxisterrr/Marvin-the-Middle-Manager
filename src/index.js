@@ -33,6 +33,9 @@ client.once(Events.ClientReady, async (ready) => {
   setInterval(() => movieNight.tick(), 60_000).unref();
   setInterval(() => manager.tick(), 10_000).unref();
 });
+client.on(Events.ThreadDelete, thread => {
+  void safe.threadDeleted(thread.guild, thread.id).catch(() => console.warn('Could not reconcile deleted Safe Space.'));
+});
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.customId?.startsWith('apply:')) await applications.handle(interaction);
