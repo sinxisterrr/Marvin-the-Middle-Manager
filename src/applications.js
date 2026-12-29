@@ -79,6 +79,20 @@ export class Applications {
 
   directory(guild, page) {
     const all = this.pending(guild);
+    // Count saved progress without returning applicant identities or answers.
+    const counts = this.db.prepare(`SELECT
+      COUNT(*) FILTER (WHERE data <> '{}') AS started,
+      COUNT(*) FILTER (WHERE data = '{}' AND delivered = 1) AS invited,
+      COUNT(*) FILTER (WHERE data = '{}' AND delivered IS NOT 1) AS unconfirmed
+      FROM listener_forms LEFT JOIN listener_delivery USING(id)
+      WHERE guild=? AND state='draft' AND updated>?`).get(guild,Date.now()-lifetime);
+    const overview = [
+      '**Application overview**',
+      '💌 Invited · ' + counts.invited + '  •  📝 In progress · ' + counts.started,
+      '📬 Submitted · ' + all.length + '  •  📨 DM unconfirmed · ' + counts.unconfirmed,
+      'Progress starts at the first save. Submitted includes follow-ups.',
+      counts.unconfirmed ? 'Applicants can also use **My application** in the server.' : null,
+    ].filter(Boolean).join('\n');
     const last = Math.max(0,Math.ceil(all.length/5)-1);
     const current = Math.min(last,Math.max(0,Number.parseInt(page,10)||0));
     const entries = all.slice(current*5,current*5+5);
@@ -92,7 +106,7 @@ export class Applications {
     if (entries.length) components.push(row(...entries.map((f,n)=>button(f.id,'view','View ' + (n+1),1))));
     components.push(row(...buttons));
     return privateData(card('📋 Listener Applications (' + all.length + ')',
-      lines.length ? lines.join('\n') + '\n\nPage ' + (current+1) + ' of ' + (last+1) : 'No pending applications.'), components);
+      overview + '\n\n**Review queue**\n' + (lines.length ? lines.join('\n') + '\n\nPage ' + (current+1) + ' of ' + (last+1) : 'No pending applications.')), components);
   }
 
   clear(guild, user) {

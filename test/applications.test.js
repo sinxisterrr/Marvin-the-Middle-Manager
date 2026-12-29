@@ -121,6 +121,21 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   assert.match(dms.at(-1).embeds[0].title,/approved/);
   assert.equal(db.prepare('SELECT 1 FROM safe_available').get(),undefined);
 });
+test('empty review queue shows aggregate invitation progress without private details', t=>{
+  const {app,db}=setup(t);
+  const insert=db.prepare("INSERT INTO listener_forms VALUES (?,?,?,'draft',?,?)");
+  const delivery=db.prepare('INSERT INTO listener_delivery VALUES (?,?,?)');
+  for (const id of ['sent','saved','failed','foreign','expired']) {
+    insert.run(id,id==='foreign'?'other':'g','private-'+id,id==='saved'?'{"0":"secret reply"}':'{}',id==='expired'?1:Date.now());
+    delivery.run(id,Date.now(),id==='failed'?0:1);
+  }
+  const result=app.directory('g',0);
+  const text=result.embeds[0].description;
+  assert.match(text,/Invited · 1 .*In progress · 1/);
+  assert.match(text,/Submitted · 0 .*DM unconfirmed · 1/);
+  assert.doesNotMatch(JSON.stringify(result),/private-|secret reply/);
+});
+
 test('moderator application directory hides drafts, expired and foreign forms and rechecks access', async t=>{
   const {app,db,submit}=setup(t);
   await submit();
