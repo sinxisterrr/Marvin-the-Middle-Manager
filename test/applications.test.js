@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/database.js';
 import { Applications } from '../src/applications.js';
+import { SafeSpace } from '../src/safe-space.js';
 
 function setup(t) {
   const db=openDatabase(':memory:');
@@ -14,7 +15,7 @@ function setup(t) {
     channels:{fetch:async()=>desk}};
   const m={id:'u',guild,user:{bot:false},send:async p=>{dms.push(p); return true;},
     roles:{cache:roles,add:async id=>roles.add(id),remove:async id=>roles.delete(id)}};
-  guild.members={fetch:async({user})=>user==='u'?m:{id:user,roles:{cache:new Set([user])},permissions:{has:()=>user==='admin'}}};
+  guild.members={fetch:async({user})=>user==='u'?m:{id:user,user:{bot:false},roles:{cache:new Set([user])},permissions:{has:()=>user==='admin'}}};
   const client={guilds:{cache:new Map([['g',guild]])},channels:guild.channels};
   const app=new Applications(client,db,{staffChannel:async()=>desk});
   db.exec("INSERT INTO safe_config VALUES ('g','access','listener','mod','parent','desk','panel','msg'); INSERT INTO listener_settings VALUES ('g','applicant','panel','pin'); INSERT INTO safe_alerts VALUES ('g','staff'); INSERT INTO safe_available VALUES ('g','u')");
@@ -83,7 +84,7 @@ test('manual Listener assignment supersedes a pending review and preserves avail
   assert.equal(get(),undefined);
 });
 test('private follow-up, admin-only approval and availability reset',async t=>{
-  const {db,roles,posts,dms,get,click,submit}=setup(t);
+  const {app,db,roles,posts,dms,get,click,submit}=setup(t);
   const key=await submit();
   assert.equal(get().state,'pending');
   assert.equal(dms.length,1);
@@ -96,6 +97,7 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   assert.match((await click(key+'approve','mod')).embeds[0].description,/Administrator/);
   await click((await click(key+'ask','mod')).custom_id,'mod');
   assert.equal(get().state,'follow');
+  assert.match(app.directory('g',0).embeds[0].description,/Awaiting applicant reply/);
   assert.match(dms.at(-1).embeds[0].title,/question/);
   await click((await click(key+'answer')).custom_id);
   assert.equal(get().state,'pending');
@@ -104,12 +106,46 @@ test('private follow-up, admin-only approval and availability reset',async t=>{
   assert.deepEqual(posts.at(-1).allowedMentions,{parse:[],users:['mod']});
   assert.doesNotMatch(JSON.stringify(posts),/private reply/);
   const decision=await click(key+'approve','admin');
+  let edited;
+  const desk=await app.safe.staffChannel();
+  desk.messages.edit=async (id,payload)=>{edited={id,payload};};
   await click(decision.components[0].components[0].custom_id,'admin');
+  assert.equal(edited.id,'2');
+  assert.match(edited.payload.embeds[0].description,/Approved/);
+  assert.deepEqual(edited.payload.components,[]);
+  assert.equal(edited.payload.content,null);
+  assert.doesNotMatch(JSON.stringify(edited),/private reply/);
+  assert.equal(app.pending('g').length,0);
   assert.equal(get(),undefined);
   assert.deepEqual([...roles],['access','listener']);
   assert.match(dms.at(-1).embeds[0].title,/approved/);
   assert.equal(db.prepare('SELECT 1 FROM safe_available').get(),undefined);
 });
+test('moderator application directory hides drafts, expired and foreign forms and rechecks access', async t=>{
+  const {app,db,submit}=setup(t);
+  await submit();
+  const safe=new SafeSpace(app.client,db);
+  safe.applications=app;
+  const c=app.config('g');
+  const insert=db.prepare("INSERT INTO listener_forms VALUES (?,?,?,?,'{}',?)");
+  for(let n=1;n<=5;n++) insert.run('id'+n,'g','u'+n,'pending',Date.now()+n);
+  insert.run('x','g','draft','draft',Date.now());
+  insert.run('y','other','foreign','pending',Date.now());
+  insert.run('z','g','expired','pending',1);
+  const actor={id:'mod',roles:{cache:new Set(['mod'])}};
+  assert.match(JSON.stringify(safe.tools(c,actor,true)),/Listener Applications \(6\)/);
+  actor.roles.cache=new Set(['listener']);
+  assert.doesNotMatch(JSON.stringify(safe.tools(c,actor,false)),/Listener Applications/);
+  const list=async user=>{
+    let result;
+    await safe.handle({customId:'safe:applications:1',guildId:'g',guild:app.client.guilds.cache.get('g'),
+      inGuild:()=>true,user:{id:user},channelId:'desk',async deferReply(){this.deferred=true;},editReply:async p=>{result=p;}});
+    return result;
+  };
+  assert.match((await list('mod')).embeds[0].description,/Page 2 of 2/);
+  assert.match((await list('listener')).content,/Only configured moderators/);
+});
+
 test('existing application pin upgrades once and keeps its application button',async t=>{
   const {app}=setup(t);
   const edits=[];

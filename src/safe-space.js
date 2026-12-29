@@ -243,6 +243,10 @@ export class SafeSpace {
     if (listener) buttons.push(on ? button('toggle:off', 'Available', 3) : button('toggle:on', 'Unavailable', 4));
     if (mod) buttons.push(button('spaces:0', 'Open spaces', 1), button('queue', 'Moderator Queue (' + count + ')', count ? 1 : 2));
     const components = [row(...buttons)];
+    if (mod && this.applications?.config(c.guild)) {
+      const total = this.applications.pending(c.guild).length;
+      components.push(row(button('applications:0', 'Listener Applications (' + total + ')', total ? 1 : 2)));
+    }
     const lines = [];
     if (listener) lines.push('**Listener availability**\nTap your current status to switch it. Going unavailable won’t remove you from existing spaces.');
     if (mod) lines.push('**Moderation**\nOpen spaces lists all active threads. Tap Moderator Queue to refresh waiting requests.');
@@ -390,6 +394,11 @@ export class SafeSpace {
             this.db.prepare(id === 'on' ? 'INSERT OR IGNORE INTO safe_available VALUES (?,?)' : 'DELETE FROM safe_available WHERE guild=? AND user=?').run(guild, user);
           } else check(mod, 'Only configured moderators can open the queue.');
           return await i.editReply(this.tools(config, actor, mod, action === 'queue'));
+        }
+        if (action === 'applications') {
+          check(mod && i.channelId === config.notices && this.applications?.config(guild),
+            'Only configured moderators can open applications in the current Listener desk.');
+          return await i.editReply(this.applications.directory(guild,id));
         }
         if (action === 'spaces') {
           check(mod && i.channelId === config.notices, 'Only configured moderators can view open spaces from the Listener desk.');

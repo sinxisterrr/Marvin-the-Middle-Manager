@@ -72,6 +72,29 @@ export class Applications {
   config(guild) {
     return this.db.prepare('SELECT * FROM safe_config JOIN listener_settings USING(guild) WHERE guild=?').get(guild);
   }
+  pending(guild) {
+    return this.db.prepare(`SELECT id,user,state,updated FROM listener_forms WHERE guild=?
+      AND state IN ('pending','follow') AND updated>? ORDER BY updated,id`).all(guild,Date.now()-lifetime);
+  }
+
+  directory(guild, page) {
+    const all = this.pending(guild);
+    const last = Math.max(0,Math.ceil(all.length/5)-1);
+    const current = Math.min(last,Math.max(0,Number.parseInt(page,10)||0));
+    const entries = all.slice(current*5,current*5+5);
+    const lines = entries.map((f,n) => '**' + (n+1) + '.** <@' + f.user + '> · ' +
+      (f.state === 'follow' ? 'Awaiting applicant reply' : 'Ready for review') + ' · <t:' + Math.floor(f.updated/1000) + ':R>');
+    const nav = (n,label) => ({ type:2, style:2, label, custom_id:'safe:applications:' + n });
+    const buttons = [nav(current,'Refresh')];
+    if (current) buttons.unshift(nav(current-1,'Previous'));
+    if (current < last) buttons.push(nav(current+1,'Next'));
+    const components = [];
+    if (entries.length) components.push(row(...entries.map((f,n)=>button(f.id,'view','View ' + (n+1),1))));
+    components.push(row(...buttons));
+    return privateData(card('📋 Listener Applications (' + all.length + ')',
+      lines.length ? lines.join('\n') + '\n\nPage ' + (current+1) + ' of ' + (last+1) : 'No pending applications.'), components);
+  }
+
   clear(guild, user) {
     const saved = this.db.prepare('SELECT data FROM listener_forms WHERE guild=? AND user=?').get(guild,user);
     if (saved) this.retire(JSON.parse(saved.data));
@@ -244,7 +267,10 @@ export class Applications {
       const fields = questions.map(([name],n)=>({name,value:data[n] || '—'}));
       if (data.question) fields.push({name:'Follow-up',value:data.question},{name:'Answer',value:data.answer || 'Awaiting reply'});
       const review = [card(draft ? '📝 Review your answers' : '💜 Listener application', '', purple, fields)];
-      if (action === 'view') return await reply('Applicant: <@' + user + '>',[],review);
+      if (action === 'view') {
+        const controls = form.state === 'follow' ? [] : [row(b('ask','Ask follow-up'),b('approve','Approve',3),b('decline','Decline',4))];
+        return await reply('Applicant: <@' + user + '>' + (form.state === 'follow' ? ' · Awaiting reply' : ''),controls,review);
+      }
       if (action === 'later' || action === 'info') return await reply(intro,[row(b('resume','Resume'),withdraw)]);
       if (action === 'withdraw') return await reply('Delete your answers and remove Listener Applicant?', [row(b('cancel','Confirm withdrawal',4))]);
       if (action === 'resume' && !draft) return await reply('Your application is with staff.',
@@ -330,11 +356,20 @@ export class Applications {
             await m.roles.add(c.listener);
           }
           await m.roles.remove(c.applicant);
-          this.clear(c.guild,user);
+          let cardFailed = false;
+          if (approved) {
+            this.db.prepare('DELETE FROM listener_forms WHERE id=?').run(key);
+            try {
+              const channel = await this.safe.staffChannel(guild,c,data.channel);
+              await channel.messages.edit(data.notice, {content:null, components:[], allowedMentions:quiet,
+                embeds:[reviewCard(user,'✅ Approved',mint)]});
+            } catch { cardFailed = true; }
+          } else this.clear(c.guild,user);
           const note = approved ? '💜 Welcome to the Listener team! You start unavailable. Open <#' + c.notices + '> → My Tools to opt in when ready.'
             : 'Thank you for offering to listen. We’re not moving forward with this application.\n' + input('note');
           const sent = await m.send(privateData(card(approved ? '🌱 Application approved' : '💜 A note from the team',note,approved ? mint : purple))).catch(()=>null);
-          return await reply((approved ? 'Approved.' : 'Declined.') + (sent ? ' Applicant notified.' : ' DM failed; please follow up privately.'));
+          return await reply((approved ? 'Approved.' : 'Declined.') + (sent ? ' Applicant notified.' : ' DM failed; please follow up privately.') +
+            (cardFailed ? ' Could not update the original staff post. Its controls are inactive.' : ''));
         }
         return await reply(denied);
       } finally { this.busy.delete(c.guild); this.safe.busy?.delete(c.guild); }
