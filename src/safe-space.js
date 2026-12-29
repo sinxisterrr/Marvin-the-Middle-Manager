@@ -43,7 +43,6 @@ const form = {
 };
 const controls = {
   allowedMentions: quiet,
-  content: '## Welcome to your Safe Space\nShare only what you choose. Listeners are volunteers, not professionals. Please keep this conversation private. Administrators and people with Manage Threads can see it. Closing locks and archives it, **not** deletes it. Anyone who joins can read earlier messages.\nRequester: ask for moderator help, invite one more Listener, remove someone or close. Listeners: leave or ask for moderator help. Moderators can remove participants, lock or close. If the thread goes inactive, reopen it before using the controls.',
   components: [
     row(button('another', 'Request another Listener'), button('remove', 'Remove a Listener'), button('close', 'Close Safe Space', 4)),
     row(button('leave', 'Leave Safe Space'), button('help', 'Request moderator assistance'), button('lock', 'Lock thread')),
@@ -281,10 +280,13 @@ export class SafeSpace {
 
   async handle(i) {
     try {
-      check(i.inGuild(), 'Use Safe Space inside your server.');
-      const guild = i.guildId;
       const user = i.user.id;
       let [, action, id, version] = (i.customId ?? '').split(':');
+      const direct = !i.inGuild() && ['acceptInvite', 'declineInvite'].includes(action);
+      check(i.inGuild() || direct, 'Use Safe Space inside your server.');
+      const decline = direct && action === 'declineInvite';
+      const guild = direct ? version : i.guildId;
+      if (direct) action = 'join';
       const config = this.db.prepare('SELECT * FROM safe_config WHERE guild = ?').get(guild);
       if (action === 'request' || action === 'community') {
         check(config && i.channelId === config.panel && i.message?.id === config.message, 'This panel is outdated. Use the latest pinned Safe Space panel.');
@@ -305,7 +307,8 @@ export class SafeSpace {
       check(!this.busy.has(guild), 'Another Safe Space change is in progress. Please try again shortly.');
       this.busy.add(guild);
       try {
-        const actor = await member(i.guild, user);
+        const server = direct ? await i.client.guilds.fetch(guild) : i.guild;
+        const actor = await member(server, user);
         check(!actor.user.bot, 'Bot accounts cannot use Safe Space.');
         const reply = content => i.editReply({ content, allowedMentions: quiet });
         if (i.commandName === 'safe-space-admin') {
@@ -466,14 +469,14 @@ export class SafeSpace {
           check(j.requester !== user, 'You can’t join your own request as a Listener.');
           check(!JSON.parse(j.participants).includes(user), 'You already joined this space. Open it in the listening room.');
           check(j.preference === 'any'
-            ? String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice
-            : j.preference === user && i.commandName === 'safe-space', inviteError);
+            ? !direct && String(j.generation) === version && i.channelId === config.notices && i.message?.id === j.notice
+            : j.preference === user && (direct || i.commandName === 'safe-space'), inviteError);
         }
         if (action === 'moderate') check(mod, 'Only configured moderators can respond to the queue.');
         const owner = j.requester === user;
         const people = JSON.parse(j.participants);
         check(owner || mod || people.includes(user) || action === 'join', 'Only participants and moderators can use these controls.');
-        const thread = await i.guild.channels.fetch(j.thread, { force: true });
+        const thread = await server.channels.fetch(j.thread, { force: true });
         check(thread?.type === ChannelType.PrivateThread && thread.parentId === config.parent && thread.guildId === guild && thread.invitable === false,
           'Check the private thread parent and disable member invitations.');
         if (action === 'close' || action === 'lock' || j.status === 'closing') {
@@ -497,7 +500,16 @@ export class SafeSpace {
           return await i.editReply({ content: thread.url, components: [] });
         }
         if (action === 'join') {
-          const { parent } = await validate(i.guild, config);
+          if (decline) {
+            await thread.send({ content: '<@' + j.requester + '>', allowedMentions: { parse: [], users: [j.requester] }, embeds: [{ color: 0x9574bd,
+              title: '💜 Your Listener can’t join right now',
+              description: 'No one else has been invited. You can use **Request another Listener** above or ask for moderator assistance.' }] });
+            this.update(j, 'preference=NULL, support=NULL, warning=NULL');
+            await i.message.edit({ embeds: [{ color: 0x9574bd, title: 'Invitation declined',
+              description: 'The requester has been notified. Thank you for taking care of your boundaries.' }], components: [] }).catch(() => {});
+            return await reply('Invitation declined. You haven’t been added to the space.');
+          }
+          const { parent } = await validate(server, config);
           check(has(actor, config.listener), 'You need the Listener role to join.');
           check(this.db.prepare('SELECT 1 FROM safe_available WHERE guild=? AND user=?').get(guild, user),
             'Open My Tools in the Listener desk. Tap Unavailable to switch to Available, then press Join Request again.');
@@ -659,15 +671,35 @@ export class SafeSpace {
       check(thread.type === ChannelType.PrivateThread && thread.invitable === false);
       this.db.prepare(`INSERT INTO safe_requests (id,guild,thread,requester,status,created,preference,support,warning)
         VALUES (?,?,?,?,'open',?,?,?,?)`).run(id, c.guild, thread.id, actor.id, new Date().toISOString(), pref, kind, warnings.join(', '));
-      await thread.send({ ...controls, content: controls.content + '\nRequested support: **' + kind + '**' });
+      await thread.send({ ...controls, embeds: [{
+        color: 0x9574bd, title: '💜 Welcome to your Safe Space',
+        description: 'Share only what you feel comfortable sharing. Listeners are volunteers, not professionals.',
+        fields: [
+          { name: '🌿 Requested support', value: kind },
+          { name: '🔒 Who can read this?', value: 'Participants, administrators and anyone with Manage Threads. New participants can read earlier messages. Please keep this conversation private.' },
+          { name: '🫂 Your choices', value: 'The requester can invite or remove a Listener, or close the space. Listeners can leave. Either can ask for moderator help.' },
+          { name: '🛡️ Moderation', value: 'Moderators can remove participants, lock or close this space. Closing locks and archives the thread. It **doesn’t delete** the conversation.' },
+        ],
+        footer: { text: 'If this thread goes inactive, reopen it to use the buttons.' },
+      }] });
       await thread.members.add(actor.id);
       const j = this.get(id);
       if (pref === 'any') await this.notify(notices, j);
       else if (pref !== 'mods') {
         const listener = await member(i.guild, pref);
         check(this.eligible(listener, c, parent), 'Listener no longer available.');
-        await listener.send({ content: ['Private support request ' + id, kind, warnings.join(', '),
-          'Accept in the server using /safe-space accept with ID ' + id].filter(Boolean).join('\n'), allowedMentions: quiet });
+        const key = id + ':' + c.guild;
+        await listener.send({ allowedMentions: quiet, embeds: [{
+          title: '💜 Private Listener invitation', color: 0x9574bd,
+          description: '<@' + actor.id + '> invited you to listen in **' + i.guild.name + '**.',
+          fields: [
+            { name: '🌿 Requested support', value: kind },
+            { name: 'Content warnings', value: warnings.join(', ') || 'None provided' },
+            { name: 'Do you have space to listen?', value: 'Accept to join and see earlier messages. It’s okay to decline. Marvin will let them know you can’t join.' },
+          ], footer: { text: 'Safe Space • Request ' + id },
+        }], components: [row(button('acceptInvite:' + key, 'Accept Request', 3), button('declineInvite:' + key, 'Decline Request', 4))] });
+        await thread.send({ allowedMentions: quiet, embeds: [{ color: 0x9574bd, title: '💌 Invitation sent',
+          description: 'Marvin sent <@' + pref + '> a private invitation. They’ll appear here if they accept.' }] }).catch(() => {});
 
       }
     } catch (error) {
@@ -677,6 +709,6 @@ export class SafeSpace {
     }
     return i.editReply('Your private space: ' + thread.url + (pref === 'mods'
       ? ' — added to the private moderator queue. ' + await this.alertStaff(i.guild, c)
-      : ' — please wait for someone to join.'));
+      : pref === 'any' ? ' — please wait for someone to join.' : ' — private invitation sent to <@' + pref + '>. Waiting for their response.'));
   }
 }

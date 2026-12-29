@@ -59,6 +59,31 @@ test('available moderator Listeners with Manage Threads can be picked and join',
   assert.deepEqual(added, ['a']);
 });
 
+for (const decision of ['acceptInvite', 'declineInvite']) {
+  test('private invitation: ' + decision + ' only works once for the selected Listener', async t => {
+    const { safe, db, interaction, added, thread } = fixture(t);
+    db.exec("UPDATE safe_requests SET preference='a', notice=NULL");
+    const guild = interaction('a').guild;
+    const notices = [], edits = [];
+    thread.send = async payload => notices.push(payload);
+    const click = user => ({
+      ...interaction(user, decision + ':abc:g'), inGuild: () => false, guild: null, guildId: null,
+      client: { guilds: { fetch: async id => id === 'g' && guild } },
+      message: { edit: async payload => edits.push(payload) },
+    });
+    await safe.handle(click('b'));
+    assert.equal(safe.get('abc').preference, 'a');
+    await safe.handle(click('a'));
+    await safe.handle(click('a'));
+    assert.equal(safe.get('abc').preference, null);
+    assert.deepEqual(added, decision === 'acceptInvite' ? ['a'] : []);
+    assert.equal(notices.length, decision === 'declineInvite' ? 1 : 0);
+    if (decision === 'declineInvite') assert.deepEqual(notices[0].allowedMentions.users, ['owner']);
+    assert.equal(edits.length, 1);
+    assert.deepEqual(edits[0].components, []);
+  });
+}
+
 test('specific picker filters roles, pages, and rechecks eligibility before creating a space', async t => {
   const { safe, db, interaction } = fixture(t);
   const make = action => ({ ...interaction('owner', action), channelId: 'panel', message: { id: 'panel-id' },
