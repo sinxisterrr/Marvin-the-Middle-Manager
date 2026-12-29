@@ -222,15 +222,25 @@ export class SafeSpace {
       catch (error) { if (error.code !== 10008) throw error; }
     }
     const settings = {
-        content: '## 💜 Listener settings\nOpen **My Tools** to change your availability privately. When available, press **Join Request** on a notice to help. Moderators can also check the queue here.',
+        embeds: [{
+          title: '💜 Listener settings',
+          color: 0x9574bd,
+          description: 'Open **My Tools** below. Only you can see your controls.',
+          fields: [
+            { name: '🌿 Set your availability', value: 'Tap your status to switch between **Available** and **Unavailable**. Taking a break won’t remove you from existing spaces.' },
+            { name: '💬 Answer a request', value: 'When you’re available, read the notice and tap **Join Request** if you feel comfortable helping.' },
+            { name: '🛡️ Moderators', value: 'Open **My Tools** to check open spaces, the moderator queue and any Listener applications.' },
+          ],
+          footer: { text: 'Safe Space • It’s okay to take a break, too.' },
+        }],
         components: [row(button('desk:tools', 'My Tools', 1))],
         allowedMentions: quiet,
     };
     if (!msg) {
       msg = await desk.send(settings);
       this.db.prepare('INSERT OR REPLACE INTO safe_desk VALUES (?,?,?)').run(c.guild, desk.id, msg.id);
-    } else if (msg.edit && msg.content !== settings.content) {
-      await msg.edit(settings);
+    } else if (msg.edit && (msg.content || msg.embeds?.[0]?.title !== settings.embeds[0].title)) {
+      await msg.edit({ ...settings, content: null });
     }
     if (!msg.pinned) await msg.pin();
   }

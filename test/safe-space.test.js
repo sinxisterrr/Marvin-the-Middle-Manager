@@ -244,6 +244,26 @@ test('private desk tools restrict open spaces and every page to current moderato
   assert.match((await click('spaces:1')).content, /Only configured/);
 });
 
+test('Listener desk upgrades the existing text pin once', async t => {
+  const { db, interaction, safe } = fixture(t);
+  const guild = interaction('a').guild;
+  const desk = await guild.channels.fetch('notices');
+  db.exec("INSERT INTO safe_desk VALUES ('g','notices','settings')");
+  let edits = 0;
+  const msg = { pinned: true, content: 'old', async edit(payload) {
+    edits++;
+    Object.assign(this, payload);
+  } };
+  desk.messages = { fetch: async () => msg };
+  const config = { guild: 'g', notices: 'notices' };
+  await safe.pinDesk(guild, config);
+  await safe.pinDesk(guild, config);
+  assert.equal(edits, 1);
+  assert.equal(msg.content, null);
+  assert.equal(msg.embeds[0].title, '💜 Listener settings');
+  assert.match(msg.components[0].components[0].custom_id, /desk:tools$/);
+});
+
 test('desk survives restart, checks role and requires owner opt-in', async t => {
   const { safe, interaction, added } = fixture(t);
   const { guild } = interaction('sin');
