@@ -281,7 +281,7 @@ export class SafeSpace {
   async handle(i) {
     try {
       const user = i.user.id;
-      let [, action, id, version] = (i.customId ?? '').split(':');
+      let [, action, id, version, inviteGeneration = '0'] = (i.customId ?? '').split(':');
       const direct = !i.inGuild() && ['acceptInvite', 'declineInvite'].includes(action);
       check(i.inGuild() || direct, 'Use Safe Space inside your server.');
       const decline = direct && action === 'declineInvite';
@@ -466,6 +466,7 @@ export class SafeSpace {
           : 'This invitation is no longer active. Check the Listener desk for a current request.';
         check(j && !j.closed && j.thread, action === 'join' ? inviteError : 'This space is closed or no longer exists. Use the pinned panel to request a new space.');
         if (action === 'join') {
+          if (direct) check(inviteGeneration === String(j.generation), inviteError);
           check(j.requester !== user, 'You can’t join your own request as a Listener.');
           check(!JSON.parse(j.participants).includes(user), 'You already joined this space. Open it in the listening room.');
           check(j.preference === 'any'
@@ -503,8 +504,10 @@ export class SafeSpace {
           if (decline) {
             await thread.send({ content: '<@' + j.requester + '>', allowedMentions: { parse: [], users: [j.requester] }, embeds: [{ color: 0x9574bd,
               title: '💜 Your Listener can’t join right now',
-              description: 'No one else has been invited. You can use **Request another Listener** above or ask for moderator assistance.' }] });
-            this.update(j, 'preference=NULL, support=NULL, warning=NULL');
+              description: 'No one else has been invited. Pick someone privately, or ask the Listener desk after confirming.' }],
+              components: [row(button('retry:' + user + ':' + (j.generation + 1), 'Request Another Listener', 1),
+                button('another:' + j.id + ':' + (j.generation + 1), 'Request Any Listener'))] });
+            this.update(j, 'preference=NULL, generation=generation+1');
             await i.message.edit({ embeds: [{ color: 0x9574bd, title: 'Invitation declined',
               description: 'The requester has been notified. Thank you for taking care of your boundaries.' }], components: [] }).catch(() => {});
             return await reply('Invitation declined. You haven’t been added to the space.');
@@ -538,18 +541,38 @@ export class SafeSpace {
         const pending = j.preference === 'mods' ? 'Your moderator request is pending. No Listener has been invited.'
           : j.preference === 'any' ? 'You’re already waiting for an available Listener. Once someone joins, you can request another.'
           : 'You’re waiting for the specific Listener you invited. No one else has been invited.';
-        if (action === 'another' || action === 'confirmAnother') {
+        if (['another','confirmAnother','retry','retryPick','retryPage'].includes(action)) {
           check(owner, 'Only the person who opened this space can invite another Listener.');
           check(has(actor, config.access), 'You need the Safe Space access role. Ask staff to check your roles.');
           if (j.preference) return await reply(pending);
           check(people.length < 25, 'This space already has 25 Listeners.');
+          if (action.startsWith('retry')) {
+            const draft = action === 'retry'
+              ? { request: j.id, generation: version, exclude: id }
+              : this.pickers.get(id);
+            check(draft?.request === j.id && draft.generation === String(j.generation),
+              'This selection expired. Use the latest invitation notice.');
+            const { parent } = await validate(i.guild, config);
+            if (action !== 'retryPick') return await this.picker(i, config, actor, parent, draft,
+              action === 'retry' ? null : id, action === 'retry' ? 0 : Number(version));
+            const target = i.values[0];
+            check(target && target !== user && target !== draft.exclude && !people.includes(target));
+            const listener = await member(i.guild, target);
+            check(this.eligible(listener, config, parent), 'That Listener is no longer available. Please choose another.');
+            try { await this.invite(listener, i.guild, j); }
+            catch { return await reply('I couldn’t deliver that DM. No one else was contacted. Please choose another Listener.'); }
+            this.update(j, 'preference=?', target);
+            this.pickers.delete(id);
+            return await reply('💌 Private invitation sent to <@' + target + '>. They’ll appear here if they accept.');
+          }
+          if (action === 'another' && id) check(id === j.id && version === String(j.generation), 'This invitation notice is outdated.');
           if (action === 'another') return await i.editReply({
             content: 'Everyone in the Listener desk will see your name before joining. One more Listener can join and read earlier messages. Nothing has been posted yet.',
             components: [row(button('confirmAnother:' + j.id + ':' + j.generation, 'Show my name and request a Listener', 1))],
           });
           check(id === j.id && version === String(j.generation), 'This confirmation expired. Press Request another Listener again.');
           const { notices } = await validate(i.guild, config);
-          this.update(j, "generation=generation+1, preference='any', support=?, notice=NULL", 'Additional support');
+          this.update(j, "generation=generation+1, preference='any', support=?, warning=NULL, notice=NULL", 'Additional support');
           try { await this.notify(notices, this.get(j.id)); } catch (error) {
             this.update(j, 'preference=NULL, support=NULL');
             throw error;
@@ -618,29 +641,48 @@ export class SafeSpace {
     this.update(j, 'notice=?', message.id);
   }
 
+  async invite(listener, guild, j) {
+    const key = j.id + ':' + guild.id + ':' + j.generation;
+    await listener.send({ allowedMentions: quiet, embeds: [{
+      title: '💜 Private Listener invitation', color: 0x9574bd,
+      description: '<@' + j.requester + '> invited you to listen in **' + guild.name + '**.',
+      fields: [
+        { name: '🌿 Requested support', value: j.support || 'Additional support' },
+        { name: 'Content warnings', value: j.warning || 'None provided' },
+        { name: 'Do you have space to listen?', value: 'Accept to join and see earlier messages. It’s okay to decline. Marvin will let them know you can’t join.' },
+      ], footer: { text: 'Safe Space • Request ' + j.id },
+    }], components: [row(button('acceptInvite:' + key, 'Accept Request', 3), button('declineInvite:' + key, 'Decline Request', 4))] });
+  }
+
   async picker(i, c, actor, parent, draft, key, page) {
     const options = [];
     const candidates = this.db.prepare('SELECT user FROM safe_available WHERE guild=? AND user<>? ORDER BY user').all(c.guild, actor.id);
     for (const { user } of candidates) {
+      if (user === draft.exclude) continue;
       const person = await member(i.guild, user).catch(error => { if (error.code !== 10007) throw error; });
       if (person && this.eligible(person, c, parent))
         options.push({ label: person.displayName, description: '@' + person.user.username, value: person.id });
       if (options.length > (page + 1) * 25) break;
     }
-    if (!options.length) return i.editReply('No other Listeners are available right now. No request was sent. Try again later or reopen the form to choose another option.');
+    if (!options.length) return i.editReply(draft.request
+      ? 'No other Listeners are available right now. Try again later or choose Request Any Listener. Nothing was sent.'
+      : 'No other Listeners are available right now. No request was sent. Try again later or reopen the form to choose another option.');
     if (!key) {
       key = randomUUID();
       this.pickers.set(key, draft);
       setTimeout(() => this.pickers.delete(key), 300000).unref();
     }
     page = Math.min(page, Math.floor((options.length - 1) / 25));
-    const components = [row({ type: 3, custom_id: 'safe:pick:' + key, placeholder: 'Choose an available Listener',
+    const pageId = (draft.request ? 'retryPage:' : 'page:') + key + ':';
+    const components = [row({ type: 3, custom_id: (draft.request ? 'safe:retryPick:' : 'safe:pick:') + key, placeholder: 'Choose an available Listener',
       options: options.slice(page * 25, page * 25 + 25) })];
     const buttons = [];
-    if (page > 0) buttons.push(button('page:' + key + ':' + (page - 1), 'Previous'));
-    if (options.length > (page + 1) * 25) buttons.push(button('page:' + key + ':' + (page + 1), 'Next'));
+    if (page > 0) buttons.push(button(pageId + (page - 1), 'Previous'));
+    if (options.length > (page + 1) * 25) buttons.push(button(pageId + (page + 1), 'Next'));
     if (buttons.length) components.push(row(...buttons));
-    return i.editReply({ content: 'Choose one Listener to send a private invitation. This menu expires five minutes after opening. Nobody has been notified yet.', components });
+    return i.editReply({ content: draft.request
+      ? 'Choose one Listener to privately receive your name, support preference and warnings. If they join, they can read earlier messages. This menu expires in five minutes.'
+      : 'Choose one Listener to send a private invitation. This menu expires five minutes after opening. Nobody has been notified yet.', components });
   }
 
   async create(i, c, actor, action, key, version) {
@@ -688,16 +730,7 @@ export class SafeSpace {
       else if (pref !== 'mods') {
         const listener = await member(i.guild, pref);
         check(this.eligible(listener, c, parent), 'Listener no longer available.');
-        const key = id + ':' + c.guild;
-        await listener.send({ allowedMentions: quiet, embeds: [{
-          title: '💜 Private Listener invitation', color: 0x9574bd,
-          description: '<@' + actor.id + '> invited you to listen in **' + i.guild.name + '**.',
-          fields: [
-            { name: '🌿 Requested support', value: kind },
-            { name: 'Content warnings', value: warnings.join(', ') || 'None provided' },
-            { name: 'Do you have space to listen?', value: 'Accept to join and see earlier messages. It’s okay to decline. Marvin will let them know you can’t join.' },
-          ], footer: { text: 'Safe Space • Request ' + id },
-        }], components: [row(button('acceptInvite:' + key, 'Accept Request', 3), button('declineInvite:' + key, 'Decline Request', 4))] });
+        await this.invite(listener, i.guild, j);
         await thread.send({ allowedMentions: quiet, embeds: [{ color: 0x9574bd, title: '💌 Invitation sent',
           description: 'Marvin sent <@' + pref + '> a private invitation. They’ll appear here if they accept.' }] }).catch(() => {});
 

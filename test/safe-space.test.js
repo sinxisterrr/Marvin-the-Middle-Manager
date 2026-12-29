@@ -59,6 +59,45 @@ test('available moderator Listeners with Manage Threads can be picked and join',
   assert.deepEqual(added, ['a']);
 });
 
+for (const specific of [true, false]) {
+  test('decline offers a private replacement or confirmed desk request: specific=' + specific, async t => {
+    const { safe, db, interaction, thread } = fixture(t);
+    db.exec("UPDATE safe_requests SET preference='a', notice=NULL, warning='Grief'");
+    const guild = interaction('owner').guild;
+    const sent = [], desk = [];
+    const fetch = guild.members.fetch;
+    guild.members.fetch = async opts => Object.assign(await fetch(opts), {
+      displayName: opts.user, send: async payload => sent.push([opts.user, payload]),
+    });
+    (await guild.channels.fetch('notices')).send = async payload => {
+      desk.push(payload);
+      return { id: 'new' };
+    };
+    let choices;
+    thread.send = async payload => { choices = payload.components[0].components; };
+    await safe.handle({ ...interaction('a', 'declineInvite:abc:g'), guild: null, guildId: null,
+      inGuild: () => false, client: { guilds: { fetch: async () => guild } } });
+    const click = async (customId, user = 'owner') => {
+      const i = { ...interaction(user, 'another'), customId, values: ['b'] };
+      await safe.handle(i);
+      return i.result;
+    };
+    const button = choices[specific ? 0 : 1].custom_id;
+    assert.match((await click(button, 'b')).content, /Only participants and moderators/);
+    const next = (await click(button)).components[0].components[0];
+    assert.equal(desk.length + sent.length, 0);
+    if (specific) assert.deepEqual(next.options.map(o => o.value), ['b']);
+    await click(next.custom_id);
+    await click(next.custom_id);
+    assert.equal(desk.length + sent.length, 1);
+    assert.equal(safe.get('abc').preference, specific ? 'b' : 'any');
+    if (specific) {
+      assert.equal(sent[0][0], 'b');
+      assert.match(JSON.stringify(sent), /Grief/);
+    } else assert.doesNotMatch(JSON.stringify(desk), /Grief/);
+  });
+}
+
 for (const decision of ['acceptInvite', 'declineInvite']) {
   test('private invitation: ' + decision + ' only works once for the selected Listener', async t => {
     const { safe, db, interaction, added, thread } = fixture(t);
