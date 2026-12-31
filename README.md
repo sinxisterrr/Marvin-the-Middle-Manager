@@ -1,4 +1,4 @@
-# Movie Night Bot
+# Marvin the Middle Manager
 
 ## Safe Space (disabled until configured)
 
